@@ -44,6 +44,9 @@ final class KaraokeLyricsViewModel: ObservableObject {
             let direction = line.strongDirection
             return KaraokeLineLayout(words: line.words, isRTL: direction.map { $0 == .rightToLeft } ?? songIsRTL)
         } ?? []
+        if let trackId, let lyrics {
+            BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(trackId: trackId, lyrics: lyrics)
+        }
     }
 
     private func sync() {

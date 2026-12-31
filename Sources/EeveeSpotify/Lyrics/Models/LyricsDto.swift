@@ -17,6 +17,9 @@ struct LyricsDto {
         let shouldRomanize = UserDefaults.lyricsOptions.romanization && romanization == .canBeRomanized
         let japanese = shouldRomanize && LyricsRomanization.prefersJapaneseReadings(lines.lazy.map(\.content))
         
+        let bilingual = UserDefaults.bilingualLyricsOptions
+        let targetLang = bilingual.targetLanguage.resolvedCode
+
         if lines.isEmpty {
             lyricsData.lines = [
                 LyricsLine.with {
@@ -31,23 +34,60 @@ struct LyricsDto {
             ]
         }
         else {
-            let sortedLines = lines.sorted { 
-                ($0.offsetMs ?? 0) < ($1.offsetMs ?? 0)
+            // Preserve original line indices alongside timestamps so translation lines stay aligned after sorting.
+            let indexed = lines.enumerated().sorted {
+                ($0.element.offsetMs ?? 0) < ($1.element.offsetMs ?? 0)
             }
-            lyricsData.lines = sortedLines.map { line in
-                LyricsLine.with {
-                    $0.content = shouldRomanize
-                        ? LyricsRomanization.romanizeLine(line.content, japanese: japanese)
-                        : line.content
-                    $0.offsetMs = Int32(clamping: line.offsetMs ?? 0)
+            let sortedOriginalTexts = indexed.map { $0.element.content }
+
+            // Resolve effective translation: prefer provider translation matching target language,
+            // then local translation cache, then provider translation in any other non-original language.
+            var effectiveTranslation: LyricsTranslationDto? = nil
+            if let nativeTr = translation, nativeTr.lines.count == lines.count {
+                let reordered = indexed.map { nativeTr.lines[$0.offset] }
+                if bilingual.enabled && BilingualLanguageHelper.matchesTarget(candidateLanguage: nativeTr.languageCode, targetCode: targetLang) {
+                    effectiveTranslation = LyricsTranslationDto(languageCode: nativeTr.languageCode, lines: reordered)
+                } else if bilingual.enabled,
+                          let cached = BilingualLyricsCoordinator.shared.cachedTranslation(for: sortedOriginalTexts, targetLanguage: targetLang) {
+                    effectiveTranslation = cached
+                } else {
+                    effectiveTranslation = LyricsTranslationDto(languageCode: nativeTr.languageCode, lines: reordered)
+                }
+            } else if bilingual.enabled,
+                      let cached = BilingualLyricsCoordinator.shared.cachedTranslation(for: sortedOriginalTexts, targetLanguage: targetLang) {
+                effectiveTranslation = cached
+            }
+
+            let appendDualLine = bilingual.enabled
+                && bilingual.nativeDisplayMode == .dualLine
+                && effectiveTranslation != nil
+
+            lyricsData.lines = indexed.enumerated().map { sortedIndex, entry in
+                let baseText = shouldRomanize
+                    ? LyricsRomanization.romanizeLine(entry.element.content, japanese: japanese)
+                    : entry.element.content
+                var finalContent = baseText
+                if appendDualLine,
+                   let trLines = effectiveTranslation?.lines,
+                   sortedIndex < trLines.count {
+                    let trText = trLines[sortedIndex].trimmingCharacters(in: .whitespacesAndNewlines)
+                    let origTrimmed = baseText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trText.isEmpty && !origTrimmed.isEmpty && origTrimmed != "♪" && trText != origTrimmed {
+                        finalContent = "\(baseText)\n\(trText)"
+                    }
+                }
+                return LyricsLine.with {
+                    $0.content = finalContent
+                    $0.offsetMs = Int32(clamping: entry.element.offsetMs ?? 0)
                 }
             }
-        }
-        
-        if let translation = translation {
-            lyricsData.translation = LyricsTranslation.with {
-                $0.languageCode = translation.languageCode
-                $0.lines = translation.lines
+
+            if let effectiveTranslation,
+               !bilingual.enabled || bilingual.nativeDisplayMode != .off {
+                lyricsData.translation = LyricsTranslation.with {
+                    $0.languageCode = effectiveTranslation.languageCode
+                    $0.lines = effectiveTranslation.lines
+                }
             }
         }
         

@@ -1201,3 +1201,21 @@ amll_description = "AMLL TTML DB: Community-made word-synced lyrics with duet an
 netease_description = "NetEase: Large Chinese catalogue with line and some word-synced lyrics. Results can vary by region.";
 lrcmux_description = "lrcmux: Searches several providers and returns the best sync level it finds. The public server is rate-limited.";
 kugou_description = "KuGou: Line-synced lyrics with broad coverage of Asian music.";
+
+// Bilingual Real-Time Lyrics
+bilingual_section = "Bilingual Lyrics";
+bilingual_enabled = "Enable Bilingual Real-Time Lyrics";
+bilingual_target_language = "Target Language";
+bilingual_lang_auto = "System Language (Auto)";
+bilingual_cross_source = "Cross-Source Human Translation";
+bilingual_system_fallback = "Apple On-Device Translation Fallback";
+bilingual_show_custom_view = "Show in Custom Lyrics View";
+bilingual_native_mode = "Spotify Native Lyrics";
+bilingual_native_mode_dualLine = "Dual-line (Original + Translation)";
+bilingual_native_mode_spotifySlot = "Spotify Native Translation Slot";
+bilingual_native_mode_off = "Off (Custom View Only)";
+bilingual_show_attribution = "Show Translation Source";
+bilingual_clear_cache = "Clear Translation Cache";
+bilingual_section_footer = "Shows translated subtitles in real time alongside synced lyrics. Prefers human translations from the active source or cross-source providers (NetEase, AMLL TTML DB, lrc.red, LiriQo), and falls back to Apple on-device Translation on iOS 18+ when no human translation is available.";
+bilingual_translation_credit = "Translation:";
+bilingual_translation_machine_credit = "Machine Translation:";

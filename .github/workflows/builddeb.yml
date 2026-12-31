@@ -123,6 +123,29 @@ jobs:
             Tests/TTMLWordParser/main.swift \
             -o "$RUNNER_TEMP/ttml-word-parser-tests"
           "$RUNNER_TEMP/ttml-word-parser-tests"
+          swiftc \
+            Sources/EeveeSpotify/Lyrics/Bilingual/BilingualLanguageHelper.swift \
+            Sources/EeveeSpotify/Lyrics/Bilingual/BilingualAlignment.swift \
+            Tests/BilingualAlignment/main.swift \
+            -o "$RUNNER_TEMP/bilingual-alignment-tests"
+          "$RUNNER_TEMP/bilingual-alignment-tests"
+          swiftc \
+            Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsDto.swift \
+            Sources/EeveeSpotify/Lyrics/Models/Settings/BilingualLyricsOptions.swift \
+            Sources/EeveeSpotify/Lyrics/Bilingual/BilingualLanguageHelper.swift \
+            Sources/EeveeSpotify/Lyrics/Bilingual/BilingualTranslationCache.swift \
+            Tests/BilingualCacheAndLanguage/main.swift \
+            -o "$RUNNER_TEMP/bilingual-cache-language-tests"
+          "$RUNNER_TEMP/bilingual-cache-language-tests"
+          swiftc \
+            Sources/EeveeSpotify/Lyrics/Models/TTML/TTMLWordParser.swift \
+            Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsDto.swift \
+            Sources/EeveeSpotify/Lyrics/Models/LyricsTranslationDto.swift \
+            Sources/EeveeSpotify/Lyrics/Bilingual/BilingualLanguageHelper.swift \
+            Sources/EeveeSpotify/Lyrics/Models/TTML/TTMLLyricsMapping.swift \
+            Tests/TTMLBilingual/main.swift \
+            -o "$RUNNER_TEMP/ttml-bilingual-tests"
+          "$RUNNER_TEMP/ttml-bilingual-tests"
           python3 Tests/ResolveConfigurationSnapshot/test.py
 
       - name: Build ${{ matrix.label }} .deb

@@ -26,6 +26,7 @@ extension Array where Element == String { var canBeRomanized: Bool { false } }
 extension UserDefaults {
     static let lyricsOptions = LyricsOptions(romanization: false, lrclibUrl: "https://127.0.0.1/api",
         geniusFallback: false, showFallbackReasons: false, hideOnError: false)
+    static let bilingualLyricsOptions = BilingualLyricsOptions()
     static let effectiveSpicyLyricsApiKey = "test"
 }
 struct LyricsTranslationDto {

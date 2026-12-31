@@ -347,25 +347,6 @@ class LrcRedLyricsRepository: LyricsRepository {
             }
         }
 
-        if !karaokeLines.isEmpty {
-            let karaoke = KaraokeLyricsDto(
-                lines: karaokeLines,
-                songWriters: track.songwriters ?? [],
-                providerCode: nil,
-                providerName: "lrc.red"
-            )
-            // A download saves the word timing with its text, like the other word-sync providers do; playback
-            // records it in the karaoke store for the harvest — recorded, not published.
-            if LyricsDownloadHTTP.isDownloading {
-                LyricsDownloadHTTP.downloadedKaraoke = karaoke
-            } else {
-                KaraokeLyricsStore.shared.recordParsed(
-                    trackId: query.spotifyTrackId,
-                    lyrics: karaoke
-                )
-            }
-        }
-
         var dto = LyricsDto(
             lines: lines,
             timeSynced: true,
@@ -384,6 +365,43 @@ class LrcRedLyricsRepository: LyricsRepository {
                 ),
                 originalLines: timedLines.map(\.text)
             )
+        }
+
+        if !karaokeLines.isEmpty {
+            var karaoke = KaraokeLyricsDto(
+                lines: karaokeLines,
+                songWriters: track.songwriters ?? [],
+                providerCode: nil,
+                providerName: "lrc.red"
+            )
+            if let translation = dto.translation {
+                // Only attach when line counts align (empty timed lines may have been skipped in karaokeLines).
+                let nonEmptyTranslations: [String?] = timedLines.enumerated().compactMap { index, timedLine in
+                    let included = !timedLine.words.isEmpty || (hasWordTimedLines && !timedLine.text.isEmpty)
+                    guard included else { return nil }
+                    guard index < translation.lines.count else { return nil }
+                    let text = translation.lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+                    return text.isEmpty ? nil : text
+                }
+                if nonEmptyTranslations.count == karaoke.lines.count {
+                    karaoke = karaoke.applyingTranslations(
+                        nonEmptyTranslations,
+                        languageCode: translation.languageCode,
+                        origin: .provider,
+                        providerName: "lrc.red"
+                    )
+                }
+            }
+            // A download saves the word timing with its text, like the other word-sync providers do; playback
+            // records it in the karaoke store for the harvest — recorded, not published.
+            if LyricsDownloadHTTP.isDownloading {
+                LyricsDownloadHTTP.downloadedKaraoke = karaoke
+            } else {
+                KaraokeLyricsStore.shared.recordParsed(
+                    trackId: query.spotifyTrackId,
+                    lyrics: karaoke
+                )
+            }
         }
 
         return dto

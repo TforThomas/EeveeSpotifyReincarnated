@@ -69,12 +69,19 @@ class AmllLyricsRepository: LyricsRepository {
         let lines = timedLines.filter { !$0.isBackground }.map { LyricsLineDto(content: $0.text.lyricsNoteIfEmpty, offsetMs: $0.startMs) }
         guard lines.contains(where: { !$0.content.isEmpty }) else { throw LyricsError.noSuchSong }
 
-        writeDebugLog("[AMLL] \(trackId) parsed \(timedLines.count) lines, \(timedLines.reduce(0) { $0 + $1.tokens.count }) words")
+        let targetLang = UserDefaults.bilingualLyricsOptions.targetLanguage.resolvedCode
+        let translation = LyricsTranslationVerification.verified(
+            TTMLLyricsMapping.translation(from: timedLines, preferredLanguage: targetLang),
+            originalLines: lines.map(\.content)
+        )
+
+        writeDebugLog("[AMLL] \(trackId) parsed \(timedLines.count) lines, \(timedLines.reduce(0) { $0 + $1.tokens.count }) words, translation=\(translation?.languageCode ?? "none")")
         let author = Self.metadataValue("ttmlAuthorGithubLogin", in: ttml)
         let dto = LyricsDto(
             lines: lines,
             timeSynced: true,
             romanization: lines.map(\.content).canBeRomanized ? .canBeRomanized : .original,
+            translation: translation,
             providerCredit: Self.providerName
         )
 
@@ -83,7 +90,8 @@ class AmllLyricsRepository: LyricsRepository {
             providerName: Self.providerName,
             providerUrl: Self.providerUrl,
             uploaderName: author,
-            uploaderUrl: author.flatMap { URL(string: "https://github.com/\($0)") }?.absoluteString
+            uploaderUrl: author.flatMap { URL(string: "https://github.com/\($0)") }?.absoluteString,
+            translation: translation
         ) {
             TTMLLyricsMapping.deliver(karaoke, trackId: trackId)
         }

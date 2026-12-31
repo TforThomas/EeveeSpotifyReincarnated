@@ -25,7 +25,7 @@ class NeteaseLyricsRepository: LyricsRepository {
         let songId = try findSongId(query)
 
         let (data, status) = try LyricsProviderSupport.perform(
-            "\(Self.baseUrl)/api/song/lyric?id=\(songId)&lv=1&yv=1",
+            "\(Self.baseUrl)/api/song/lyric?id=\(songId)&lv=1&yv=1&tv=1&rv=1",
             session: session,
             logTag: "NetEase",
             headers: Self.headers
@@ -35,8 +35,24 @@ class NeteaseLyricsRepository: LyricsRepository {
             throw status >= 500 || status == 0 ? LyricsError.unknownError : LyricsError.noSuchSong
         }
 
+        return try Self.parseLyricResponse(
+            root,
+            songId: songId,
+            spotifyTrackId: query.spotifyTrackId
+        )
+    }
+
+    /// Parses a decoded NetEase `/api/song/lyric` JSON dictionary into `LyricsDto` (with native `ytlrc`/`tlyric`
+    /// translation when available) and publishes word-synced `KaraokeLyricsDto` when `yrc` is present.
+    static func parseLyricResponse(
+        _ root: [String: Any],
+        songId: Int,
+        spotifyTrackId: String
+    ) throws -> LyricsDto {
         let yrc = (root["yrc"] as? [String: Any])?["lyric"] as? String ?? ""
         let lrc = (root["lrc"] as? [String: Any])?["lyric"] as? String ?? ""
+        let ytlrc = (root["ytlrc"] as? [String: Any])?["lyric"] as? String ?? ""
+        let tlyric = (root["tlyric"] as? [String: Any])?["lyric"] as? String ?? ""
 
         var timedLines: [TTMLWordParser.Line] = []
         if !yrc.isEmpty {
@@ -54,10 +70,20 @@ class NeteaseLyricsRepository: LyricsRepository {
         }
 
         let lines = timedLines.map { LyricsLineDto(content: $0.text.lyricsNoteIfEmpty, offsetMs: $0.startMs) }
+
+        // Prefer ytlrc (aligned to yrc timestamps) when wordSynced, falling back to tlyric.
+        let rawTranslationLrc = (wordSynced && !ytlrc.isEmpty) ? ytlrc : (!tlyric.isEmpty ? tlyric : ytlrc)
+        let translation = Self.parseAlignedTranslation(
+            rawTranslationLrc,
+            bodyOffsetsMs: lines.map(\.offsetMs),
+            bodyTexts: lines.map(\.content)
+        )
+
         let dto = LyricsDto(
             lines: lines,
             timeSynced: true,
             romanization: lines.map(\.content).canBeRomanized ? .canBeRomanized : .original,
+            translation: translation,
             providerCredit: Self.providerName
         )
 
@@ -67,12 +93,43 @@ class NeteaseLyricsRepository: LyricsRepository {
                 providerName: Self.providerName,
                 providerUrl: "\(Self.baseUrl)/song?id=\(songId)",
                 uploaderName: nil,
-                uploaderUrl: nil
+                uploaderUrl: nil,
+                translation: translation
            ) {
-            TTMLLyricsMapping.deliver(karaoke, trackId: query.spotifyTrackId)
+            TTMLLyricsMapping.deliver(karaoke, trackId: spotifyTrackId)
         }
 
         return dto
+    }
+
+    /// Parses NetEase's timestamped translation LRC (`tlyric` / `ytlrc`) and aligns it to body lines with
+    /// 500 ms tolerance, allowing missing instrumental or credit lines.
+    static func parseAlignedTranslation(
+        _ rawLrc: String,
+        bodyOffsetsMs: [Int?],
+        bodyTexts: [String]
+    ) -> LyricsTranslationDto? {
+        guard !rawLrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let parsed = Self.droppingCredits(UnisonLyricsRepository.parseLrc(rawLrc))
+        let timed = parsed.map { (startMs: $0.startMs, text: $0.text) }
+        guard let aligned = BilingualAlignment.alignSameSource(
+            translationTimed: timed,
+            bodyOffsetsMs: bodyOffsetsMs,
+            bodyTexts: bodyTexts,
+            toleranceMs: 500,
+            minCoverage: 0.25
+        ) else {
+            return nil
+        }
+
+        let nonEmpty = aligned.compactMap { $0 }.filter { !$0.isEmpty }
+        guard !nonEmpty.isEmpty,
+              let lang = BilingualLanguageHelper.detectLanguage(of: nonEmpty) else {
+            return nil
+        }
+
+        let dto = LyricsTranslationDto(languageCode: lang, lines: aligned.map { $0 ?? "" })
+        return LyricsTranslationVerification.verified(dto, originalLines: bodyTexts)
     }
 
     // MARK: - Search
@@ -86,7 +143,7 @@ class NeteaseLyricsRepository: LyricsRepository {
         components?.queryItems = [
             URLQueryItem(name: "s", value: "\(query.title.strippedTrackTitle) \(Self.firstArtist(query.primaryArtist))"),
             URLQueryItem(name: "type", value: "1"),
-            URLQueryItem(name: "limit", value: "6"),
+            URLQueryItem(name: "limit", value: "8"),
             URLQueryItem(name: "offset", value: "0")
         ]
         guard let url = components?.url?.absoluteString else { throw LyricsError.decodingError }
@@ -99,40 +156,52 @@ class NeteaseLyricsRepository: LyricsRepository {
         }
 
         let wantedArtist = LyricsProviderSupport.normalizedForMatch(Self.firstArtist(query.primaryArtist))
+        let maxDriftSeconds: Int = {
+            guard let wanted = query.durationSeconds, wanted > 0 else { return 15 }
+            return max(15, Int((Double(wanted) * 0.08).rounded()))
+        }()
+
+        var bestMatch: (id: Int, score: Double)?
         for song in songs {
             guard let id = song["id"] as? Int, let name = song["name"] as? String,
                   UnisonLyricsRepository.titlesAgree(name, query.title) else { continue }
 
-            let artists = (song["artists"] as? [[String: Any]] ?? song["ar"] as? [[String: Any]] ?? [])
+            let rawArtists = (song["artists"] as? [[String: Any]] ?? song["ar"] as? [[String: Any]] ?? [])
                 .compactMap { $0["name"] as? String }
-                .map(LyricsProviderSupport.normalizedForMatch)
-            let artistAgrees = artists.contains { $0.contains(wantedArtist) || wantedArtist.contains($0) }
+            let normalizedArtists = rawArtists.map(LyricsProviderSupport.normalizedForMatch)
+            let artistAgrees = normalizedArtists.contains {
+                !wantedArtist.isEmpty && ($0.contains(wantedArtist) || wantedArtist.contains($0))
+            } || rawArtists.contains {
+                LyricsMatchVerification.artistsMatch(queryArtist: query.primaryArtist, candidateArtist: $0)
+            }
+            guard artistAgrees else { continue }
 
-            var durationAgrees = true
+            var durationScore = 1.0
             if let wanted = query.durationSeconds,
                let milliseconds = (song["duration"] as? Int) ?? (song["dt"] as? Int) {
-                durationAgrees = abs(milliseconds / 1000 - wanted) <= 3
+                let deltaSeconds = abs(milliseconds / 1000 - wanted)
+                guard deltaSeconds <= maxDriftSeconds else { continue }
+                durationScore = exp(-Double(abs(milliseconds - wanted * 1000)) / 10_000.0)
             }
 
-            if artistAgrees && durationAgrees { return id }
+            let titleScore = BilingualLanguageHelper.lineSimilarity(name, query.title)
+            let combined = 0.65 * titleScore + 0.35 * durationScore
+            if bestMatch == nil || combined > bestMatch!.score {
+                bestMatch = (id, combined)
+            }
         }
+        if let bestMatch { return bestMatch.id }
         throw LyricsError.noSuchSong
     }
 
     // MARK: - Helpers
 
     /// NetEase opens most lyrics with timed credit lines ("作词 : …",
-    /// "作曲 : …"); they are not lyrics.
+    /// "作曲 : …", "翻译 : …"); they are not lyrics.
     static func droppingCredits(_ lines: [TTMLWordParser.Line]) -> [TTMLWordParser.Line] {
-        let creditPrefixes = ["作词", "作曲", "编曲", "制作人", "混音", "母带", "录音", "Lyrics by", "Composed by", "Arranged by"]
         var result = lines
         while let first = result.first, first.startMs < 30_000,
-              creditPrefixes.contains(where: { prefix in
-                  let text = first.text
-                  guard text.hasPrefix(prefix) else { return false }
-                  let tail = text.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
-                  return tail.hasPrefix(":") || tail.hasPrefix("：")
-              }) {
+              BilingualLanguageHelper.isCreditLine(first.text) {
             result.removeFirst()
         }
         return result

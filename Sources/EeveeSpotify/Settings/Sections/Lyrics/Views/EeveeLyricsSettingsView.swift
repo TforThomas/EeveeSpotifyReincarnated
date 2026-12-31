@@ -3,6 +3,8 @@ import SwiftUI
 struct EeveeLyricsSettingsView: View {
     @StateObject var viewModel = EeveeLyricsSettingsViewModel()
     @State private var karaokeOptions: KaraokeOptions = UserDefaults.karaokeOptions
+    @State var bilingualOptions: BilingualLyricsOptions = UserDefaults.bilingualLyricsOptions
+    @State var bilingualCacheCount: Int = BilingualTranslationCache.shared.cachedDiskCount()
     @State private var globalTimingMs: Int = UserDefaults.lyricsTimingOffsets.globalMs
     @State private var timingEnabled: Bool = UserDefaults.lyricsTimingEnabled
     @State var spicyLyricsApiKey: String = UserDefaults.spicyLyricsApiKey
@@ -18,6 +20,8 @@ struct EeveeLyricsSettingsView: View {
 
             // The lyrics color section lives under UI customization
             // (EeveeUISettingsView), always shown there.
+
+            bilingualLyricsSection()
 
             if viewModel.lyricsSource != .notReplaced || viewModel.lyricsCascade.enabled {
                 if viewModel.lyricsSource != .genius {
@@ -40,6 +44,13 @@ struct EeveeLyricsSettingsView: View {
         .eeveeSettingsStyle()
         .animation(.default, value: viewModel.animationValues)
         .onChange(of: karaokeOptions) { UserDefaults.karaokeOptions = $0 }
+        .onChange(of: bilingualOptions) { newValue in
+            UserDefaults.bilingualLyricsOptions = newValue
+            BilingualLyricsCoordinator.shared.invalidateForSettingsChange()
+        }
+        .onAppear {
+            bilingualCacheCount = BilingualTranslationCache.shared.cachedDiskCount()
+        }
         .onChange(of: globalTimingMs) { newValue in
             // Read again: the custom lyrics view may have stored a song's own value since this page opened.
             var offsets = UserDefaults.lyricsTimingOffsets

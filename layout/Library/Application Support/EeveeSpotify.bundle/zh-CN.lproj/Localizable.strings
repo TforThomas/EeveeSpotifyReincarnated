@@ -617,3 +617,21 @@ amll_description = "AMLL TTML DB: Community-made word-synced lyrics with duet an
 netease_description = "NetEase: Large Chinese catalogue with line and some word-synced lyrics. Results can vary by region.";
 lrcmux_description = "lrcmux: Searches several providers and returns the best sync level it finds. The public server is rate-limited.";
 kugou_description = "KuGou: Line-synced lyrics with broad coverage of Asian music.";
+
+// 双语实时歌词
+bilingual_section = "双语实时歌词";
+bilingual_enabled = "启用双语实时歌词";
+bilingual_target_language = "目标翻译语言";
+bilingual_lang_auto = "跟随系统语言（自动）";
+bilingual_cross_source = "跨源匹配人工翻译";
+bilingual_system_fallback = "Apple 本地翻译兜底（iOS 18+）";
+bilingual_show_custom_view = "在自定义歌词视图中显示译文";
+bilingual_native_mode = "Spotify 原生歌词显示";
+bilingual_native_mode_dualLine = "双行显示（原文 + 译文）";
+bilingual_native_mode_spotifySlot = "仅填充 Spotify 原生翻译槽";
+bilingual_native_mode_off = "关闭（仅自定义视图显示）";
+bilingual_show_attribution = "显示翻译来源标注";
+bilingual_clear_cache = "清除双语翻译缓存";
+bilingual_section_footer = "在逐行/逐字实时歌词下方同步显示译文。优先采用当前源或跨源人工翻译（网易云、AMLL TTML DB、lrc.red、LiriQo），无人工翻译时在 iOS 18+ 自动降级为 Apple 本地翻译并持久化缓存。";
+bilingual_translation_credit = "翻译来源：";
+bilingual_translation_machine_credit = "机器翻译：";

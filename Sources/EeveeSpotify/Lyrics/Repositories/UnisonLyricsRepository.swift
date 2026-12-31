@@ -109,11 +109,20 @@ class UnisonLyricsRepository: LyricsRepository {
         }
         guard lines.contains(where: { !$0.content.isEmpty }) else { throw LyricsError.noSuchSong }
 
+        let targetLang = UserDefaults.bilingualLyricsOptions.targetLanguage.resolvedCode
+        let translation: LyricsTranslationDto? = timeSynced
+            ? LyricsTranslationVerification.verified(
+                TTMLLyricsMapping.translation(from: timedLines, preferredLanguage: targetLang),
+                originalLines: lines.map(\.content)
+            )
+            : nil
+
         let credit = submitterName.map { "\(Self.providerName) (\($0))" } ?? Self.providerName
         let dto = LyricsDto(
             lines: lines,
             timeSynced: timeSynced,
             romanization: lines.map(\.content).canBeRomanized ? .canBeRomanized : .original,
+            translation: translation,
             providerCredit: credit
         )
 
@@ -122,7 +131,8 @@ class UnisonLyricsRepository: LyricsRepository {
             providerName: Self.providerName,
             providerUrl: videoId.flatMap { URL(string: "\(Self.baseUrl)/song/\($0)") }?.absoluteString,
             uploaderName: submitterName,
-            uploaderUrl: submitterKey.flatMap { URL(string: "\(Self.baseUrl)/curator/\($0)") }?.absoluteString
+            uploaderUrl: submitterKey.flatMap { URL(string: "\(Self.baseUrl)/curator/\($0)") }?.absoluteString,
+            translation: translation
         ) {
             TTMLLyricsMapping.deliver(karaoke, trackId: query.spotifyTrackId)
         }

@@ -27,11 +27,31 @@ struct KaraokeCreditsFooterView: View {
         .font(.system(size: 12, weight: .regular))
     }
 
+    private var translationCredit: String? {
+        let options = UserDefaults.bilingualLyricsOptions
+        guard options.enabled, options.showInCustomView, options.showSourceAttribution,
+              lyrics.hasTranslations else {
+            return nil
+        }
+        let provider = nonEmpty(lyrics.translationProviderName)
+        switch lyrics.translationOrigin {
+        case .machine:
+            let engine = provider ?? "Apple Translate"
+            return "\("bilingual_translation_machine_credit".localized) \(engine)"
+        case .provider, .crossSource, .user:
+            guard let provider else { return nil }
+            return "\("bilingual_translation_credit".localized) \(provider)"
+        case nil:
+            return nil
+        }
+    }
+
     var body: some View {
         let maker = nonEmpty(lyrics.makerName)
         let uploader = nonEmpty(lyrics.uploaderName)
+        let trCredit = translationCredit
 
-        if !lyrics.songWriters.isEmpty || providerLabel != nil || maker != nil || uploader != nil {
+        if !lyrics.songWriters.isEmpty || providerLabel != nil || maker != nil || uploader != nil || trCredit != nil {
             VStack(alignment: .center, spacing: 4) {
                 if !lyrics.songWriters.isEmpty {
                     Text("\("lyrics_written_by".localized) \(lyrics.songWriters.joined(separator: ", "))")
@@ -48,6 +68,12 @@ struct KaraokeCreditsFooterView: View {
                             .foregroundColor(.white.opacity(0.4))
                             .multilineTextAlignment(.center)
                     }
+                }
+                if let trCredit = trCredit {
+                    Text(trCredit)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundColor(.white.opacity(0.45))
+                        .multilineTextAlignment(.center)
                 }
                 if let maker = maker {
                     creditLine("lyrics_made_by".localized, name: maker, url: lyrics.makerUrl)

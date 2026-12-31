@@ -31,6 +31,7 @@ struct KaraokeLyricsView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .bilingualAppleTranslationBridge()
     }
 
     private func content(lyrics: KaraokeLyricsDto, layouts: [KaraokeLineLayout], screenWidth: CGFloat) -> some View {
@@ -188,7 +189,8 @@ private struct KaraokeScrollingLines: View {
                             alignment: duet
                                 ? (lyrics.lines.indices.contains(index) && lyrics.lines[index].isOpposite ? .trailing : .leading)
                                 : alignment,
-                            isBackground: lyrics.lines.indices.contains(index) && lyrics.lines[index].isBackground
+                            isBackground: lyrics.lines.indices.contains(index) && lyrics.lines[index].isBackground,
+                            translation: lyrics.lines.indices.contains(index) ? lyrics.lines[index].translation : nil
                         )
                         .id(index)
                         .padding(.horizontal, horizontalPadding)

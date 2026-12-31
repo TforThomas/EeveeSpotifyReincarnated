@@ -39,6 +39,22 @@ extension CascadeLyrics {
             result.lines = result.lines.map { CascadeLine(content: $0.content, offsetMs: nil) }
         }
 
+        // Preserve Spotify's own translation when present and aligned to non-blank lines.
+        if data.hasTranslation, !data.translation.lines.isEmpty {
+            var filteredTranslations: [String] = []
+            for (index, line) in data.lines.enumerated() where !CascadeLyricsText.isBlank(line.content) {
+                filteredTranslations.append(index < data.translation.lines.count ? data.translation.lines[index] : "")
+            }
+            if filteredTranslations.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                let lang = data.translation.languageCode.isEmpty
+                    ? (BilingualLanguageHelper.detectLanguage(of: filteredTranslations) ?? "")
+                    : data.translation.languageCode
+                if !lang.isEmpty {
+                    result.translation = LyricsTranslationDto(languageCode: lang, lines: filteredTranslations)
+                }
+            }
+        }
+
         return result
     }
 }

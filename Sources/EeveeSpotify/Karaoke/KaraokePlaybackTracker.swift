@@ -132,6 +132,7 @@ final class KaraokePlaybackTracker {
             }
             // Button visibility follows the track, so tell it when the track changes.
             if self.lastTrackId != previousTrackId || self.observedTrackId != previousObservedTrackId {
+                BilingualLyricsCoordinator.shared.noteTrackChanged(self.observedTrackId ?? self.lastTrackId)
                 KaraokeLyricsStore.shared.notify()
             }
             // Offline, the new song's saved lyrics fill the custom lyrics button and the

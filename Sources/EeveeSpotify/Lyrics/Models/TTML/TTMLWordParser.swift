@@ -17,6 +17,9 @@ final class TTMLWordParser: NSObject, XMLParserDelegate {
         var endMs: Int
         var agent: String?
         var isBackground = false
+        var key: String? = nil
+        /// Translations keyed by language tag (e.g. `"zh-Hans"`, `"zh-CN"`, `"en"`, or `"default"` when untagged).
+        var translations: [String: String] = [:]
 
         var text: String {
             if tokens.isEmpty {
@@ -36,6 +39,7 @@ final class TTMLWordParser: NSObject, XMLParserDelegate {
         var endMs: Int?
         var isBackgroundContainer: Bool
         var isIgnored: Bool
+        var translationLanguage: String?
         var text = ""
     }
 
@@ -45,6 +49,14 @@ final class TTMLWordParser: NSObject, XMLParserDelegate {
     private var background: Line?
     private var spans: [Span] = []
     private var ignoredDepth = 0
+
+    // Head-level <translations><translation xml:lang="..."><text for="L1">...</text></translation></translations>
+    private var translationsDepth = 0
+    private var currentHeadTranslationLang: String?
+    private var currentHeadTextKey: String?
+    private var currentHeadText = ""
+    /// [lineKey: [langCode: translatedText]]
+    private var headTranslationsByKey: [String: [String: String]] = [:]
 
     static func parse(_ ttml: String) -> [Line]? {
         let original = run(ttml)
@@ -57,6 +69,7 @@ final class TTMLWordParser: NSObject, XMLParserDelegate {
         // Still broken: XMLParser stops at the first error, so keep whichever reading got furthest.
         let scanner = TTMLWordParser()
         scanner.scan(sanitized)
+        scanner.attachHeadTranslations()
         let best = [repaired.lines, original.lines, scanner.lines].max { $0.count < $1.count } ?? []
         return best.isEmpty ? nil : best
     }
@@ -114,7 +127,18 @@ final class TTMLWordParser: NSObject, XMLParserDelegate {
         if !complete {
             writeTTMLParseNote(parser.parserError)
         }
+        delegate.attachHeadTranslations()
         return (delegate.lines, complete)
+    }
+
+    private func attachHeadTranslations() {
+        guard !headTranslationsByKey.isEmpty else { return }
+        for index in lines.indices where !lines[index].isBackground {
+            guard let key = lines[index].key, let byLang = headTranslationsByKey[key] else { continue }
+            for (lang, text) in byLang where lines[index].translations[lang] == nil {
+                lines[index].translations[lang] = text
+            }
+        }
     }
 
     // MARK: - Time
@@ -156,11 +180,26 @@ final class TTMLWordParser: NSObject, XMLParserDelegate {
         attributes attributeDict: [String: String] = [:]
     ) {
         let name = Self.localName(elementName)
-        if name == "p" {
+        if name == "translations" {
+            translationsDepth += 1
+        } else if name == "translation", translationsDepth > 0 {
+            translationsDepth += 1
+            let lang = attributeDict["xml:lang"] ?? attributeDict["lang"] ?? "default"
+            currentHeadTranslationLang = lang.isEmpty ? "default" : lang
+        } else if name == "text", translationsDepth > 0, currentHeadTranslationLang != nil,
+                  let forKey = attributeDict["for"], !forKey.isEmpty {
+            currentHeadTextKey = forKey
+            currentHeadText = ""
+        } else if name == "p" {
+            let lineKey = attributeDict["itunes:key"]
+                ?? attributeDict["lrc:key"]
+                ?? attributeDict["key"]
+                ?? attributeDict["xml:id"]
             paragraph = Line(
                 startMs: Self.milliseconds(from: attributeDict["begin"]) ?? 0,
                 endMs: Self.milliseconds(from: attributeDict["end"]) ?? 0,
-                agent: attributeDict["ttm:agent"] ?? attributeDict["agent"]
+                agent: attributeDict["ttm:agent"] ?? attributeDict["agent"],
+                key: lineKey
             )
             background = nil
             spans = []
@@ -169,12 +208,17 @@ final class TTMLWordParser: NSObject, XMLParserDelegate {
             guard paragraph != nil else { return }
             let role = attributeDict["ttm:role"] ?? attributeDict["role"]
             let isBackground = role == "x-bg"
-            let isIgnored = role == "x-translation" || role == "x-roman"
+            let isTranslation = role == "x-translation"
+            let isIgnored = isTranslation || role == "x-roman"
+            let translationLang: String? = isTranslation
+                ? (attributeDict["xml:lang"] ?? attributeDict["lang"] ?? "default")
+                : nil
             spans.append(Span(
                 startMs: Self.milliseconds(from: attributeDict["begin"]),
                 endMs: Self.milliseconds(from: attributeDict["end"]),
                 isBackgroundContainer: isBackground,
-                isIgnored: isIgnored
+                isIgnored: isIgnored,
+                translationLanguage: translationLang
             ))
             if isIgnored { ignoredDepth += 1 }
             if isBackground, background == nil, let paragraph {
@@ -189,7 +233,17 @@ final class TTMLWordParser: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        guard paragraph != nil, ignoredDepth == 0 else { return }
+        if currentHeadTextKey != nil {
+            currentHeadText += string
+            return
+        }
+        guard paragraph != nil else { return }
+        if ignoredDepth > 0 {
+            if let last = spans.last, last.translationLanguage != nil {
+                spans[spans.count - 1].text += string
+            }
+            return
+        }
         guard let top = spans.last else {
             paragraph?.directText += string
             markWordBreakIfWhitespace(string, in: &paragraph)
@@ -209,10 +263,43 @@ final class TTMLWordParser: NSObject, XMLParserDelegate {
         qualifiedName qName: String?
     ) {
         let name = Self.localName(elementName)
+        if name == "text", let key = currentHeadTextKey, let lang = currentHeadTranslationLang {
+            let trimmed = currentHeadText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                var byLang = headTranslationsByKey[key] ?? [:]
+                byLang[lang] = trimmed
+                headTranslationsByKey[key] = byLang
+            }
+            currentHeadTextKey = nil
+            currentHeadText = ""
+            return
+        } else if name == "translation", translationsDepth > 0 {
+            translationsDepth = max(0, translationsDepth - 1)
+            currentHeadTranslationLang = nil
+            return
+        } else if name == "translations", translationsDepth > 0 {
+            translationsDepth = max(0, translationsDepth - 1)
+            return
+        }
+
         if name == "span" {
             guard let span = spans.popLast() else { return }
             if span.isIgnored {
                 ignoredDepth = max(0, ignoredDepth - 1)
+                if let lang = span.translationLanguage {
+                    let trimmed = span.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        let key = lang.isEmpty ? "default" : lang
+                        let insideBackground = spans.contains { $0.isBackgroundContainer }
+                        if insideBackground {
+                            if background?.translations[key] == nil {
+                                background?.translations[key] = trimmed
+                            }
+                        } else if paragraph?.translations[key] == nil {
+                            paragraph?.translations[key] = trimmed
+                        }
+                    }
+                }
                 return
             }
             guard !span.isBackgroundContainer else { return }

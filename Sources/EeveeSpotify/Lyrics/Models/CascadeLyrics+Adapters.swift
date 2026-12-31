@@ -50,10 +50,32 @@ extension CascadeLyrics {
     }
 
     /// Whether channel B should replace what it is currently showing with a later store value (audit B-4): an
-    /// upgrade only.
+    /// upgrade only (line sync -> word sync, or bilingual translation enrichment/upgrade without downgrading sync).
     static func channelBShouldUpgrade(current: KaraokeLyricsDto?, stored: KaraokeLyricsDto) -> Bool {
         guard let current else { return true }
-        return isPseudoWordSync(current) && !isPseudoWordSync(stored)
+        let currentPseudo = isPseudoWordSync(current)
+        let storedPseudo = isPseudoWordSync(stored)
+        if currentPseudo && !storedPseudo {
+            return true
+        }
+        // Never downgrade real word sync back to pseudo line sync.
+        if !currentPseudo && storedPseudo {
+            return false
+        }
+        if !current.hasTranslations && stored.hasTranslations {
+            return true
+        }
+        if current.hasTranslations && stored.hasTranslations {
+            let currentPriority = current.translationOrigin?.priority ?? 0
+            let storedPriority = stored.translationOrigin?.priority ?? 0
+            if storedPriority > currentPriority {
+                return true
+            }
+            if stored.translationLanguage != current.translationLanguage {
+                return true
+            }
+        }
+        return false
     }
 
     /// The karaoke payload with blank lines removed, so its line set

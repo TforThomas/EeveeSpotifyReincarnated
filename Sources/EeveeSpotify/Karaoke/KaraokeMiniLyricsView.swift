@@ -18,6 +18,7 @@ struct KaraokeMiniLyricsView: View {
                 content(width: geo.size.width)
             }
         }
+        .bilingualAppleTranslationBridge()
     }
 
     @ViewBuilder
@@ -46,7 +47,9 @@ struct KaraokeMiniLyricsView: View {
                         isActiveLine: index == active,
                         availableWidth: lineWidth,
                         alignment: .leading,
-                        blursInactive: false
+                        blursInactive: false,
+                        translation: lyrics.lines[index].translation,
+                        isMini: true
                     )
                     .transition(.asymmetric(
                         insertion: .move(edge: .bottom).combined(with: .opacity),

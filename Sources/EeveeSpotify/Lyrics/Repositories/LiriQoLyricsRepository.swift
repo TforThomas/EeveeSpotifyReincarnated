@@ -389,12 +389,32 @@ class LiriQoLyricsRepository: LyricsRepository {
 
             // Handed to the caller instead of the karaoke store directly,
             // so the result can be cached and replayed as-is.
-            var karaoke = karaokeLines.isEmpty ? nil : KaraokeLyricsDto(
+            var karaoke: KaraokeLyricsDto? = karaokeLines.isEmpty ? nil : KaraokeLyricsDto(
                 lines: karaokeLines,
                 songWriters: [],
                 providerCode: track.provider,
                 providerName: "LiriQo"
             )
+
+            if let translation = dto.translation, var k = karaoke {
+                let mapped: [String?] = entries.enumerated().compactMap { index, entry in
+                    let included = (!entry.words.isEmpty && !entry.text.isEmpty)
+                        || (hasWordTimedLines && !entry.text.isEmpty && !entry.text.split(whereSeparator: { $0.isWhitespace }).isEmpty)
+                    guard included else { return nil }
+                    guard index < translation.lines.count else { return nil }
+                    let text = translation.lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+                    return text.isEmpty ? nil : text
+                }
+                if mapped.count == k.lines.count {
+                    k = k.applyingTranslations(
+                        mapped,
+                        languageCode: translation.languageCode,
+                        origin: .provider,
+                        providerName: providerCredit
+                    )
+                    karaoke = k
+                }
+            }
 
             // A provider-supplied romanization replaces the line text itself (the Genius Romanizations
             // model), so the word karaoke built from the original script no longer matches the body.
@@ -540,23 +560,37 @@ class LiriQoLyricsRepository: LyricsRepository {
         return parserDelegate.translation(matchingLineKeys: lineKeys)
     }
 
-    /// Accepts a track's `translation` string only in its timestamped (LRC) form, and only when alignment is
-    /// provable: same line count as the body, unique timestamps.
+    /// Accepts a track's `translation` string in its timestamped (LRC) form, preferring exact alignment
+    /// and falling back to 500ms tolerant same-source alignment when instrumental/credit lines are omitted.
     private func translationFromTimedLrc(_ translationText: String, dtoLines: [LyricsLineDto]) -> LyricsTranslationDto? {
         let parsed = Self.parseLrc(translationText)
 
-        guard let lines = LyricsTranslationAlignment.alignedLines(
+        let aligned: [String]
+        if let strict = LyricsTranslationAlignment.alignedLines(
             translationTimed: parsed.timed,
             bodyOffsetsMs: dtoLines.map(\.offsetMs)
-        ) else {
+        ) {
+            aligned = strict
+        } else if let tolerant = BilingualAlignment.alignSameSource(
+            translationTimed: parsed.timed,
+            bodyOffsetsMs: dtoLines.map(\.offsetMs),
+            bodyTexts: dtoLines.map(\.content),
+            toleranceMs: 500,
+            minCoverage: 0.30
+        ) {
+            aligned = tolerant.map { $0 ?? "" }
+        } else {
             return nil
         }
 
-        guard let languageCode = NSLinguisticTagger.dominantLanguage(for: lines.joined(separator: "\n")) else {
+        let nonEmpty = aligned.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !nonEmpty.isEmpty,
+              let languageCode = BilingualLanguageHelper.detectLanguage(of: nonEmpty)
+                ?? NSLinguisticTagger.dominantLanguage(for: nonEmpty.joined(separator: "\n")) else {
             return nil
         }
 
-        return LyricsTranslationDto(languageCode: languageCode, lines: lines)
+        return LyricsTranslationDto(languageCode: languageCode, lines: aligned)
     }
 
     /// Adopts a provider-supplied romanization the way Genius adopts a "Genius Romanizations" entry: the

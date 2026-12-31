@@ -39,7 +39,9 @@ for main_swift in Tests/*/main.swift; do
             ext=Sources/EeveeSpotify/Shared/Models/Extensions
             extra_sources+=("$lyrics"/Repositories/*.swift "$lyrics"/Models/{Genius,Lrclib,Petit,LrcRed,LiriQo,TTML}/*.swift
                 "$lyrics"/Models/{LyricsError,LyricsIdentity,LyricsMatchVerification,LyricsSearchQuery,LyricsLineDto,LyricsRomanizationStatus,LyricsTranslationVerification,LyricsTranslationAlignment,KaraokeLyricsDto,KaraokeLyricsDto+Lyricsfile}.swift
-                "$lyrics"/Models/Settings/LyricsOptions.swift "$lyrics"/Protocols/LyricsRepository.swift
+                "$lyrics"/Models/Settings/{LyricsOptions,BilingualLyricsOptions}.swift
+                "$lyrics"/Bilingual/{BilingualLanguageHelper,BilingualAlignment}.swift
+                "$lyrics"/Protocols/LyricsRepository.swift
                 "$lyrics"/{LyricsDownloadHTTP,LyricsRequestGate,LyricsUncensorFill}.swift
                 "$ext"/{CharacterSet,Collection,Dictionary}+Extension.swift)
             while IFS= read -r file; do extra_sources+=("$file"); done < <(find Sources/EeveeSpotify/Dependencies/XMLCoder -name '*.swift')
@@ -139,6 +141,23 @@ for main_swift in Tests/*/main.swift; do
         TTMLWordParser)
             extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/TTML/TTMLWordParser.swift"
                 "Sources/EeveeSpotify/Lyrics/Models/TTML/NeteaseYrcParser.swift")
+            ;;
+        BilingualAlignment)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Bilingual/BilingualLanguageHelper.swift"
+                "Sources/EeveeSpotify/Lyrics/Bilingual/BilingualAlignment.swift")
+            ;;
+        BilingualCacheAndLanguage)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsDto.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/Settings/BilingualLyricsOptions.swift"
+                "Sources/EeveeSpotify/Lyrics/Bilingual/BilingualLanguageHelper.swift"
+                "Sources/EeveeSpotify/Lyrics/Bilingual/BilingualTranslationCache.swift")
+            ;;
+        TTMLBilingual)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/TTML/TTMLWordParser.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsDto.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/LyricsTranslationDto.swift"
+                "Sources/EeveeSpotify/Lyrics/Bilingual/BilingualLanguageHelper.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/TTML/TTMLLyricsMapping.swift")
             ;;
         VersionHookTarget)
             extra_sources+=("Sources/EeveeSpotify/Shared/Models/VersionHookTarget.swift")

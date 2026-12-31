@@ -266,11 +266,21 @@ private func publishFetchedKaraokeLyrics(_ dto: LyricsDto, trackId: String, sour
         since: mark
     ), karaokeBelongsToFetchedSource(parsed, source: source) {
         KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: parsed)
+        BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(
+            trackId: trackId,
+            lyrics: parsed,
+            sourceHint: source
+        )
         return
     }
     guard !KaraokeLyricsStore.shared.wasSet(trackId: trackId, since: mark) else { return }
     guard let karaoke = KaraokeLyricsDto.lineSynced(from: dto, providerName: source.description) else { return }
     KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: karaoke)
+    BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(
+        trackId: trackId,
+        lyrics: karaoke,
+        sourceHint: source
+    )
 }
 
 /// The same attribution check the cascade's harvest applies (CascadeJobCenter): a payload with no provider
@@ -432,6 +442,7 @@ func invalidateLyricsForSourceChange() {
     prefetchLock.unlock()
     KaraokeLyricsStore.shared.clear()
     CascadeJobCenter.shared.invalidateAll()
+    BilingualLyricsCoordinator.shared.invalidateForSettingsChange()
     writeDebugLog("[Lyrics] provider changed — cleared prefetch and custom lyrics view caches")
 }
 

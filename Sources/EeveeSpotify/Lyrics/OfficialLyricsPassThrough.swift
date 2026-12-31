@@ -52,6 +52,7 @@ func publishOfficialKaraokeLyrics(trackId: String?, lyrics: Lyrics) {
     let merged = CascadeLyrics.official(trackId: trackId, lyrics: lyrics, fetchedAt: Date())
     guard let karaoke = merged.karaokeForChannelB() else { return }
     KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: karaoke)
+    BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(trackId: trackId, lyrics: karaoke)
     writeDebugLog("[Lyrics] official line-synced fill published to custom lyrics view for \(trackId)")
 }
 
@@ -100,6 +101,7 @@ func lyricsResponseData(path: String, buffer: Data, originalLyrics: Lyrics?, tas
             // The official payload wins channel A untouched (F1 rule); the cascade only remembers the base so
             // it can supply channel B from below.
             CascadeJobCenter.shared.noteOfficialResponse(trackId: trackId, lyrics: originalLyrics)
+            publishOfficialKaraokeLyrics(trackId: trackId, lyrics: originalLyrics)
             // F4 (§4.10): the delivered result — here the official
             // payload itself — is what offline keeps for this track.
             saveCascadePlaybackLyrics(
@@ -112,6 +114,7 @@ func lyricsResponseData(path: String, buffer: Data, originalLyrics: Lyrics?, tas
             // The official payload carries word sync, so it is never rebuilt from the merge — whatever the
             // completeness judgment said (it cannot see syllables.
             CascadeJobCenter.shared.noteOfficialResponse(trackId: trackId, lyrics: originalLyrics)
+            publishOfficialKaraokeLyrics(trackId: trackId, lyrics: originalLyrics)
             saveCascadePlaybackLyrics(
                 trackId: trackId,
                 merged: CascadeLyrics.official(trackId: trackId, lyrics: originalLyrics, fetchedAt: Date()))

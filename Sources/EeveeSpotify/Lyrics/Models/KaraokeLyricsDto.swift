@@ -89,12 +89,30 @@ enum KaraokeTextDirection {
     case rightToLeft
 }
 
+enum LyricsTranslationOrigin: String, Codable, Equatable {
+    case provider
+    case crossSource
+    case machine
+    case user
+
+    /// Priority rank (higher wins when upgrading a live track's translation).
+    var priority: Int {
+        switch self {
+        case .machine: return 1
+        case .crossSource: return 2
+        case .provider: return 3
+        case .user: return 4
+        }
+    }
+}
+
 struct KaraokeLineDto: Codable {
     var syllables: [KaraokeSyllableDto]
     var startMs: Int
     var endMs: Int
     var isOpposite: Bool = false
     var isBackground: Bool = false
+    var translation: String? = nil
 
     var plainText: String { syllables.plainText }
 
@@ -167,22 +185,59 @@ struct KaraokeLyricsDto: Codable {
     var uploaderUrl: String? = nil
     var makerName: String? = nil
     var makerUrl: String? = nil
+    var translationLanguage: String? = nil
+    var translationOrigin: LyricsTranslationOrigin? = nil
+    var translationProviderName: String? = nil
+
+    /// Whether at least one non-background line carries a non-empty translation.
+    var hasTranslations: Bool {
+        lines.contains {
+            !$0.isBackground && !($0.translation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+    }
+
+    /// Returns a copy with line-level translations attached to non-background lines, leaving all
+    /// word/syllable timings untouched.
+    func applyingTranslations(
+        _ lineTranslations: [String?],
+        languageCode: String?,
+        origin: LyricsTranslationOrigin,
+        providerName: String?
+    ) -> KaraokeLyricsDto {
+        var copy = self
+        var nonBgIndex = 0
+        for index in copy.lines.indices {
+            guard !copy.lines[index].isBackground else { continue }
+            if nonBgIndex < lineTranslations.count {
+                let text = lineTranslations[nonBgIndex]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                copy.lines[index].translation = (text?.isEmpty == false) ? text : nil
+            }
+            nonBgIndex += 1
+        }
+        if copy.hasTranslations {
+            copy.translationLanguage = languageCode
+            copy.translationOrigin = origin
+            copy.translationProviderName = providerName
+        }
+        return copy
+    }
 
     /// Counts for the debug log, so one device session shows which
     /// candidate carried what.
     var metadataSummary: String {
         let syllables = lines.reduce(0) { $0 + $1.syllables.count }
-        return "lines=\(lines.count) syllables=\(syllables) "
+        let translated = lines.filter { !($0.translation?.isEmpty ?? true) }.count
+        return "lines=\(lines.count) syllables=\(syllables) translated=\(translated) "
             + "writers=\(songWriters.count) provider=\(providerCode ?? "none")"
     }
 }
 
 extension KaraokeLineDto {
     private enum CodingKeys: String, CodingKey {
-        case syllables, startMs, endMs, isOpposite, isBackground
+        case syllables, startMs, endMs, isOpposite, isBackground, translation
     }
 
-    // Downloads saved before `isOpposite` existed must keep decoding.
+    // Downloads saved before `isOpposite` or `translation` existed must keep decoding.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         syllables = try container.decode([KaraokeSyllableDto].self, forKey: .syllables)
@@ -190,6 +245,7 @@ extension KaraokeLineDto {
         endMs = try container.decode(Int.self, forKey: .endMs)
         isOpposite = try container.decodeIfPresent(Bool.self, forKey: .isOpposite) ?? false
         isBackground = try container.decodeIfPresent(Bool.self, forKey: .isBackground) ?? false
+        translation = try container.decodeIfPresent(String.self, forKey: .translation)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -199,5 +255,47 @@ extension KaraokeLineDto {
         try container.encode(endMs, forKey: .endMs)
         try container.encode(isOpposite, forKey: .isOpposite)
         try container.encode(isBackground, forKey: .isBackground)
+        try container.encodeIfPresent(translation, forKey: .translation)
+    }
+}
+
+extension KaraokeLyricsDto {
+    private enum CodingKeys: String, CodingKey {
+        case lines, songWriters, providerCode, providerName, providerUrl
+        case uploaderName, uploaderUrl, makerName, makerUrl
+        case translationLanguage, translationOrigin, translationProviderName
+    }
+
+    // Downloads saved before translation metadata existed must keep decoding.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        lines = try container.decode([KaraokeLineDto].self, forKey: .lines)
+        songWriters = try container.decode([String].self, forKey: .songWriters)
+        providerCode = try container.decodeIfPresent(String.self, forKey: .providerCode)
+        providerName = try container.decodeIfPresent(String.self, forKey: .providerName)
+        providerUrl = try container.decodeIfPresent(String.self, forKey: .providerUrl)
+        uploaderName = try container.decodeIfPresent(String.self, forKey: .uploaderName)
+        uploaderUrl = try container.decodeIfPresent(String.self, forKey: .uploaderUrl)
+        makerName = try container.decodeIfPresent(String.self, forKey: .makerName)
+        makerUrl = try container.decodeIfPresent(String.self, forKey: .makerUrl)
+        translationLanguage = try container.decodeIfPresent(String.self, forKey: .translationLanguage)
+        translationOrigin = try container.decodeIfPresent(LyricsTranslationOrigin.self, forKey: .translationOrigin)
+        translationProviderName = try container.decodeIfPresent(String.self, forKey: .translationProviderName)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(lines, forKey: .lines)
+        try container.encode(songWriters, forKey: .songWriters)
+        try container.encodeIfPresent(providerCode, forKey: .providerCode)
+        try container.encodeIfPresent(providerName, forKey: .providerName)
+        try container.encodeIfPresent(providerUrl, forKey: .providerUrl)
+        try container.encodeIfPresent(uploaderName, forKey: .uploaderName)
+        try container.encodeIfPresent(uploaderUrl, forKey: .uploaderUrl)
+        try container.encodeIfPresent(makerName, forKey: .makerName)
+        try container.encodeIfPresent(makerUrl, forKey: .makerUrl)
+        try container.encodeIfPresent(translationLanguage, forKey: .translationLanguage)
+        try container.encodeIfPresent(translationOrigin, forKey: .translationOrigin)
+        try container.encodeIfPresent(translationProviderName, forKey: .translationProviderName)
     }
 }

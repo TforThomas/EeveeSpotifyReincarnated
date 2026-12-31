@@ -122,28 +122,62 @@ struct KaraokeLineView: View {
     let alignment: HorizontalAlignment
     var isBackground = false
     var blursInactive = true
+    var translation: String? = nil
+    var isMini = false
 
     private var anchorPoint: UnitPoint {
         alignment == .leading ? .leading : (alignment == .trailing ? .trailing : .center)
     }
 
+    private var frameAlignment: Alignment {
+        alignment == .leading ? .leading : (alignment == .trailing ? .trailing : .center)
+    }
+
+    private var textAlignment: TextAlignment {
+        alignment == .leading ? .leading : (alignment == .trailing ? .trailing : .center)
+    }
+
+    private var visibleTranslation: String? {
+        guard !isBackground else { return nil }
+        let options = UserDefaults.bilingualLyricsOptions
+        guard options.enabled, options.showInCustomView,
+              let raw = translation?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
     var body: some View {
         let colors = KaraokeWordColors.current
-        KaraokeFlowLayout(spacing: 8, alignment: alignment) {
-            ForEach(Array(layout.words.enumerated()), id: \.offset) { index, word in
-                KaraokeWordView(syllables: word, currentMs: currentMs, isActiveLine: isActiveLine, isRTL: layout.isRTL, colors: colors)
-                    .karaokeJoinedToPrevious(layout.joinsPrevious[index])
+        VStack(alignment: alignment, spacing: isMini ? 3 : 6) {
+            KaraokeFlowLayout(spacing: 8, alignment: alignment) {
+                ForEach(Array(layout.words.enumerated()), id: \.offset) { index, word in
+                    KaraokeWordView(syllables: word, currentMs: currentMs, isActiveLine: isActiveLine, isRTL: layout.isRTL, colors: colors)
+                        .karaokeJoinedToPrevious(layout.joinsPrevious[index])
+                }
+            }
+            .multilineTextAlignment(textAlignment)
+            // Mirrors word/row order for RTL lines; the fill gradient is flipped separately below.
+            .environment(\.layoutDirection, layout.isRTL ? .rightToLeft : .leftToRight)
+
+            if let translated = visibleTranslation {
+                Text(translated)
+                    .font(.system(size: isMini ? 15 : 17, weight: .medium))
+                    .foregroundColor(isActiveLine ? colors.sung.opacity(0.82) : colors.unsung.opacity(0.85))
+                    .multilineTextAlignment(textAlignment)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: frameAlignment)
+                    .environment(\.layoutDirection, translated.isRTL ? .rightToLeft : .leftToRight)
+                    .transition(.opacity)
             }
         }
-        .multilineTextAlignment(alignment == .leading ? .leading : (alignment == .trailing ? .trailing : .center))
-        .frame(width: availableWidth)
+        .frame(width: availableWidth, alignment: frameAlignment)
         .opacity(isActiveLine ? 1.0 : (currentMs >= Int.max / 4 ? 0.34 : 0.5))
         .blur(radius: isActiveLine || !blursInactive ? 0 : CGFloat(UserDefaults.karaokeOptions.blurIntensity))
         .modifier(KaraokeItalicModifier(isActive: isBackground))
         .scaleEffect(isBackground ? 0.8 : (isActiveLine ? 1.0 : 0.97), anchor: isBackground ? anchorPoint : .center)
         .animation(.easeOut(duration: 0.35), value: isActiveLine)
-        // Mirrors word/row order for RTL lines; the fill gradient is flipped separately below.
-        .environment(\.layoutDirection, layout.isRTL ? .rightToLeft : .leftToRight)
     }
 }
 

@@ -198,8 +198,15 @@ final class CascadeJobCenter {
         rememberBase(base, for: trackId)
         let candidates = core.candidates(trackId: trackId, timelyOnly: true)
         guard !candidates.isEmpty else { return nil }
-        let report = CascadeMerger.mergeWithReport(base: base, candidates: candidates)
+        var report = CascadeMerger.mergeWithReport(base: base, candidates: candidates)
         guard report.lyrics.hasText else { return nil }
+        if UserDefaults.bilingualLyricsOptions.enabled {
+            CascadeMerger.adoptTranslation(
+                into: &report.lyrics,
+                from: candidates,
+                targetLanguage: UserDefaults.bilingualLyricsOptions.targetLanguage.resolvedCode
+            )
+        }
         publishChannelB(trackId: trackId, merged: report.lyrics)
         var lyrics = Lyrics.with {
             $0.data = report.lyrics.toLyricsDto()
@@ -234,7 +241,14 @@ final class CascadeJobCenter {
         let candidates = core.isSettled(trackId: trackId)
             ? core.candidates(trackId: trackId, timelyOnly: false)
             : core.waitForChannelA(trackId: trackId, base: base, holdUntil: holdUntil)
-        let report = CascadeMerger.mergeWithReport(base: base, candidates: candidates)
+        var report = CascadeMerger.mergeWithReport(base: base, candidates: candidates)
+        if report.lyrics.hasText && UserDefaults.bilingualLyricsOptions.enabled {
+            CascadeMerger.adoptTranslation(
+                into: &report.lyrics,
+                from: candidates,
+                targetLanguage: UserDefaults.bilingualLyricsOptions.targetLanguage.resolvedCode
+            )
+        }
         logOutcome(trackId: trackId, report: report)
 
         guard report.lyrics.hasText else { return nil }
@@ -318,27 +332,38 @@ final class CascadeJobCenter {
     private func publishChannelB(trackId: String, merged: CascadeLyrics) {
         guard let karaoke = merged.karaokeForChannelB() else { return }
         KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: karaoke)
+        BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(trackId: trackId, lyrics: karaoke)
     }
 
-    /// A source settled after delivery: if real word sync can now be adopted over the remembered official
-    /// base, supply it to the karaoke view — channel B is live.
+    /// A source settled after delivery: if real word sync or a bilingual translation can now be adopted over
+    /// the remembered official base, supply it to the karaoke view — channel B is live.
     private func supplyChannelB(trackId: String) {
         guard core.wordSyncWindowIsOpen(trackId: trackId),
               let base = rememberedBase(for: trackId) else { return }
         let candidates = core.candidates(trackId: trackId, timelyOnly: false)
-        let report = CascadeMerger.mergeWithReport(base: base, candidates: candidates)
+        var report = CascadeMerger.mergeWithReport(base: base, candidates: candidates)
+        if report.lyrics.hasText && UserDefaults.bilingualLyricsOptions.enabled {
+            CascadeMerger.adoptTranslation(
+                into: &report.lyrics,
+                from: candidates,
+                targetLanguage: UserDefaults.bilingualLyricsOptions.targetLanguage.resolvedCode
+            )
+        }
         writeDebugLog("[Cascade] supplyChannelB \(trackId): candidates=" + candidates.map {
             "\($0.source.description)[karaoke=\($0.karaoke?.metadataSummary ?? "none")]"
-        }.joined(separator: " ") + " adoptedWordSync=\(report.lyrics.hasWordSync)")
+        }.joined(separator: " ") + " adoptedWordSync=\(report.lyrics.hasWordSync) hasTranslation=\(report.lyrics.translation != nil)")
         for decision in report.decisions where decision.component == .wordSync {
             writeDebugLog("[Cascade] supplyChannelB \(trackId): wordSync \(decision.source) -> \(decision.outcome)")
         }
         guard report.lyrics.hasWordSync else {
-            // Audit B-8: a line sync that arrived after delivery cannot re-enter channel A (Spotify does not
-            // re-ask), but it can still give the karaoke view its line-timing fill when nothing was
+            // Audit B-8: a line sync or late translation that arrived after delivery cannot re-enter channel A
+            // (Spotify does not re-ask), but it can still give the karaoke view its line-timing or bilingual upgrade.
             if report.lyrics.hasLineSync,
-               KaraokeLyricsStore.shared.lyrics(forTrackId: trackId) == nil {
-                publishChannelB(trackId: trackId, merged: report.lyrics)
+               let candidateKaraoke = report.lyrics.karaokeForChannelB() {
+                let current = KaraokeLyricsStore.shared.lyrics(forTrackId: trackId)
+                if current == nil || CascadeLyrics.channelBShouldUpgrade(current: current, stored: candidateKaraoke) {
+                    publishChannelB(trackId: trackId, merged: report.lyrics)
+                }
             }
             return
         }
