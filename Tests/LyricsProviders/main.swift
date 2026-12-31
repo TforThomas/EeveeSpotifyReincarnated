@@ -38,8 +38,8 @@ struct LyricsDto {
     var lines: [LyricsLineDto]
     var timeSynced: Bool
     var romanization: LyricsRomanizationStatus
-    var providerCredit: String?
     var translation: LyricsTranslationDto? = nil
+    var providerCredit: String? = nil
 }
 
 final class KaraokeLyricsStore {
