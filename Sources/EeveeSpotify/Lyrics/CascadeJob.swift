@@ -301,6 +301,10 @@ final class CascadeJobCenter {
         }
         if core.startJob(trackId: trackId, query: resolved.query,
                          sources: options.sources, fingerprint: fingerprint) {
+            BilingualLyricsCoordinator.shared.reportStatus(
+                .fetchingLyrics(sourceName: "Cascade"),
+                forTrackId: trackId
+            )
             writeDebugLog(
                 "[Cascade] job started for \(trackId) "
                     + "(sources: \(options.sources.map(\.description).joined(separator: ", ")), "

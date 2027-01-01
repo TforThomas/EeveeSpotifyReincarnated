@@ -14,8 +14,13 @@ struct KaraokeMiniLyricsView: View {
 
     var body: some View {
         GeometryReader { geo in
-            TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
-                content(width: geo.size.width)
+            ZStack(alignment: .topTrailing) {
+                TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
+                    content(width: geo.size.width)
+                }
+                BilingualStatusPillView(compact: true)
+                    .padding(.top, 6)
+                    .padding(.trailing, 10)
             }
         }
         .bilingualAppleTranslationBridge()
@@ -25,6 +30,7 @@ struct KaraokeMiniLyricsView: View {
     private func content(width: CGFloat) -> some View {
         // Read before the lyrics, so lyrics stored in between are picked up on the next frame.
         let written = KaraokeLyricsStore.shared.mark()
+        let displayMode = UserDefaults.bilingualLyricsOptions.effectiveDisplayMode
         if let trackId = KaraokePlaybackTracker.shared.currentTrackId(),
            let lyrics = KaraokeLyricsStore.shared.lyrics(forTrackId: trackId),
            !lyrics.lines.isEmpty {
@@ -32,7 +38,8 @@ struct KaraokeMiniLyricsView: View {
             let offset = UserDefaults.lyricsTimingEnabled
                 ? UserDefaults.lyricsTimingOffsets.effectiveMs(forTrackId: trackId) : 0
             let currentMs = KaraokePlaybackTracker.shared.currentPositionMs() - offset
-            let active = lyrics.lines.lastIndex { !$0.isBackground && currentMs >= $0.startMs }
+            let unsynced = lyrics.isUnsyncedDisplay
+            let active = unsynced ? nil : lyrics.lines.lastIndex { !$0.isBackground && currentMs >= $0.startMs }
             let first = active ?? (lyrics.lines.firstIndex { !$0.isBackground } ?? 0)
             let shown = (first..<layouts.count).filter { !lyrics.lines[$0].isBackground }.prefix(8)
             let padding: CGFloat = 16
@@ -43,13 +50,14 @@ struct KaraokeMiniLyricsView: View {
                 ForEach(Array(shown), id: \.self) { index in
                     KaraokeLineView(
                         layout: layouts[index],
-                        currentMs: index == active ? currentMs : -1,
-                        isActiveLine: index == active,
+                        currentMs: unsynced ? Int.max / 2 : (index == active ? currentMs : -1),
+                        isActiveLine: unsynced || index == active,
                         availableWidth: lineWidth,
                         alignment: .leading,
                         blursInactive: false,
                         translation: lyrics.lines[index].translation,
-                        isMini: true
+                        isMini: true,
+                        displayMode: displayMode
                     )
                     .transition(.asymmetric(
                         insertion: .move(edge: .bottom).combined(with: .opacity),

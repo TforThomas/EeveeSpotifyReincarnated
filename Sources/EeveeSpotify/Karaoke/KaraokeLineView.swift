@@ -124,6 +124,8 @@ struct KaraokeLineView: View {
     var blursInactive = true
     var translation: String? = nil
     var isMini = false
+    var displayMode: BilingualDisplayMode = UserDefaults.bilingualLyricsOptions.effectiveDisplayMode
+    var respectCustomViewToggle = true
 
     private var anchorPoint: UnitPoint {
         alignment == .leading ? .leading : (alignment == .trailing ? .trailing : .center)
@@ -137,11 +139,12 @@ struct KaraokeLineView: View {
         alignment == .leading ? .leading : (alignment == .trailing ? .trailing : .center)
     }
 
-    private var visibleTranslation: String? {
+    private var cleanTranslation: String? {
         guard !isBackground else { return nil }
-        let options = UserDefaults.bilingualLyricsOptions
-        guard options.enabled, options.showInCustomView,
-              let raw = translation?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if respectCustomViewToggle && !UserDefaults.bilingualLyricsOptions.showInCustomView {
+            return nil
+        }
+        guard let raw = translation?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {
             return nil
         }
@@ -151,25 +154,36 @@ struct KaraokeLineView: View {
     var body: some View {
         let colors = KaraokeWordColors.current
         VStack(alignment: alignment, spacing: isMini ? 3 : 6) {
-            KaraokeFlowLayout(spacing: 8, alignment: alignment) {
-                ForEach(Array(layout.words.enumerated()), id: \.offset) { index, word in
-                    KaraokeWordView(syllables: word, currentMs: currentMs, isActiveLine: isActiveLine, isRTL: layout.isRTL, colors: colors)
-                        .karaokeJoinedToPrevious(layout.joinsPrevious[index])
-                }
-            }
-            .multilineTextAlignment(textAlignment)
-            // Mirrors word/row order for RTL lines; the fill gradient is flipped separately below.
-            .environment(\.layoutDirection, layout.isRTL ? .rightToLeft : .leftToRight)
-
-            if let translated = visibleTranslation {
+            if displayMode == .translationOnly, let translated = cleanTranslation {
                 Text(translated)
-                    .font(.system(size: isMini ? 15 : 17, weight: .medium))
-                    .foregroundColor(isActiveLine ? colors.sung.opacity(0.82) : colors.unsung.opacity(0.85))
+                    .font(.system(size: isMini ? 22 : 26, weight: .bold))
+                    .foregroundColor(isActiveLine ? colors.sung : colors.unsung)
                     .multilineTextAlignment(textAlignment)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: frameAlignment)
                     .environment(\.layoutDirection, translated.isRTL ? .rightToLeft : .leftToRight)
                     .transition(.opacity)
+            } else {
+                KaraokeFlowLayout(spacing: 8, alignment: alignment) {
+                    ForEach(Array(layout.words.enumerated()), id: \.offset) { index, word in
+                        KaraokeWordView(syllables: word, currentMs: currentMs, isActiveLine: isActiveLine, isRTL: layout.isRTL, colors: colors)
+                            .karaokeJoinedToPrevious(layout.joinsPrevious[index])
+                    }
+                }
+                .multilineTextAlignment(textAlignment)
+                // Mirrors word/row order for RTL lines; the fill gradient is flipped separately below.
+                .environment(\.layoutDirection, layout.isRTL ? .rightToLeft : .leftToRight)
+
+                if displayMode == .bilingual, let translated = cleanTranslation {
+                    Text(translated)
+                        .font(.system(size: isMini ? 15 : 17, weight: .medium))
+                        .foregroundColor(isActiveLine ? colors.sung.opacity(0.82) : colors.unsung.opacity(0.85))
+                        .multilineTextAlignment(textAlignment)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: frameAlignment)
+                        .environment(\.layoutDirection, translated.isRTL ? .rightToLeft : .leftToRight)
+                        .transition(.opacity)
+                }
             }
         }
         .frame(width: availableWidth, alignment: frameAlignment)

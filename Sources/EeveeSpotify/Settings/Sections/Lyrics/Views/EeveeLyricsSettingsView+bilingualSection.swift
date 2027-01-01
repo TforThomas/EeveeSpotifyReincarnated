@@ -2,16 +2,58 @@ import SwiftUI
 
 extension EeveeLyricsSettingsView {
     @ViewBuilder func bilingualLyricsSection() -> some View {
+        let enabledBinding = Binding<Bool>(
+            get: { bilingualOptions.effectiveDisplayMode != .originalOnly },
+            set: { isOn in
+                var updated = bilingualOptions
+                if isOn {
+                    let targetMode: BilingualDisplayMode = updated.displayMode == .originalOnly ? .bilingual : updated.displayMode
+                    updated.setDisplayMode(targetMode)
+                } else {
+                    updated.setDisplayMode(.originalOnly)
+                }
+                bilingualOptions = updated
+            }
+        )
+
+        let displayModeBinding = Binding<BilingualDisplayMode>(
+            get: { bilingualOptions.effectiveDisplayMode },
+            set: { newMode in
+                var updated = bilingualOptions
+                updated.setDisplayMode(newMode)
+                bilingualOptions = updated
+            }
+        )
+
+        let translationSources: [BilingualTranslationSourcePreference] = {
+            if #available(iOS 18.0, *) {
+                return BilingualTranslationSourcePreference.allCases
+            }
+            return BilingualTranslationSourcePreference.allCases.filter { $0 != .appleTranslate }
+        }()
+
         Section {
             Toggle(
                 "bilingual_enabled".localized,
-                isOn: $bilingualOptions.enabled
+                isOn: enabledBinding
             )
 
-            if bilingualOptions.enabled {
+            Picker("bilingual_display_mode".localized, selection: displayModeBinding) {
+                ForEach(BilingualDisplayMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+
+            if bilingualOptions.effectiveDisplayMode != .originalOnly {
                 Picker("bilingual_target_language".localized, selection: $bilingualOptions.targetLanguage) {
                     ForEach(BilingualTargetLanguage.allCases, id: \.self) { lang in
                         Text(lang.displayName).tag(lang)
+                    }
+                }
+
+                Picker("bilingual_preferred_translation_source".localized, selection: $bilingualOptions.preferredTranslationSource) {
+                    ForEach(translationSources, id: \.self) { source in
+                        Text(source.displayName).tag(source)
                     }
                 }
 

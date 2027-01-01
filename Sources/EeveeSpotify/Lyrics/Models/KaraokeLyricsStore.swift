@@ -23,6 +23,9 @@ final class KaraokeLyricsStore {
     }
     private var setRecords: [String: [SetRecord]] = [:]
     private let setRecordCapacity = 16
+    /// Tracks explicit user-triggered replacements (manual lyrics or translation source switch) so live views
+    /// accept the replacement even if it changes sync tier or replaces an existing translation.
+    private var forcedRevisions: [String: Int] = [:]
 
     private init() {}
 
@@ -32,13 +35,23 @@ final class KaraokeLyricsStore {
     }
 
     /// Publishes a payload to the display slot: this is what the karaoke overlay shows.
-    func set(trackId: String, lyrics: KaraokeLyricsDto) {
+    func set(trackId: String, lyrics: KaraokeLyricsDto, forced: Bool = false) {
         guard !trackId.isEmpty else { return }
         lock.lock()
         cache[trackId] = lyrics
         appendRecord(trackId: trackId, lyrics: lyrics)
+        if forced {
+            forcedRevisions[trackId] = serial
+        }
         lock.unlock()
         notify()
+    }
+
+    /// Returns the revision number of the latest user-forced replacement for `trackId` (0 if none).
+    func forcedRevision(forTrackId trackId: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return forcedRevisions[trackId] ?? 0
     }
 
     /// Records a payload a repository produced while parsing, WITHOUT publishing it: the display slot is
@@ -68,6 +81,7 @@ final class KaraokeLyricsStore {
             cache[evicted] = nil
             written[evicted] = nil
             setRecords[evicted] = nil
+            forcedRevisions[evicted] = nil
         }
     }
 
@@ -107,6 +121,7 @@ final class KaraokeLyricsStore {
         let hadEntry = cache.removeValue(forKey: trackId) != nil
         written[trackId] = nil
         setRecords[trackId] = nil
+        forcedRevisions[trackId] = nil
         order.removeAll { $0 == trackId }
         lock.unlock()
         if hadEntry { notify() }
@@ -124,6 +139,7 @@ final class KaraokeLyricsStore {
         order = []
         written = [:]
         setRecords = [:]
+        forcedRevisions = [:]
         lock.unlock()
         notify()
     }

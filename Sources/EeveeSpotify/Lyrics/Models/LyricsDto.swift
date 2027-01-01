@@ -40,25 +40,28 @@ struct LyricsDto {
             }
             let sortedOriginalTexts = indexed.map { $0.element.content }
 
+            let effectiveMode = bilingual.effectiveDisplayMode
+            let translationActive = effectiveMode != .originalOnly
+
             // Resolve effective translation: prefer provider translation matching target language,
             // then local translation cache, then provider translation in any other non-original language.
             var effectiveTranslation: LyricsTranslationDto? = nil
             if let nativeTr = translation, nativeTr.lines.count == lines.count {
                 let reordered = indexed.map { nativeTr.lines[$0.offset] }
-                if bilingual.enabled && BilingualLanguageHelper.matchesTarget(candidateLanguage: nativeTr.languageCode, targetCode: targetLang) {
+                if translationActive && BilingualLanguageHelper.matchesTarget(candidateLanguage: nativeTr.languageCode, targetCode: targetLang) {
                     effectiveTranslation = LyricsTranslationDto(languageCode: nativeTr.languageCode, lines: reordered)
-                } else if bilingual.enabled,
+                } else if translationActive,
                           let cached = BilingualLyricsCoordinator.shared.cachedTranslation(for: sortedOriginalTexts, targetLanguage: targetLang) {
                     effectiveTranslation = cached
                 } else {
                     effectiveTranslation = LyricsTranslationDto(languageCode: nativeTr.languageCode, lines: reordered)
                 }
-            } else if bilingual.enabled,
+            } else if translationActive,
                       let cached = BilingualLyricsCoordinator.shared.cachedTranslation(for: sortedOriginalTexts, targetLanguage: targetLang) {
                 effectiveTranslation = cached
             }
 
-            let appendDualLine = bilingual.enabled
+            let formatNativeDual = translationActive
                 && bilingual.nativeDisplayMode == .dualLine
                 && effectiveTranslation != nil
 
@@ -67,13 +70,22 @@ struct LyricsDto {
                     ? LyricsRomanization.romanizeLine(entry.element.content, japanese: japanese)
                     : entry.element.content
                 var finalContent = baseText
-                if appendDualLine,
+                if formatNativeDual,
                    let trLines = effectiveTranslation?.lines,
                    sortedIndex < trLines.count {
                     let trText = trLines[sortedIndex].trimmingCharacters(in: .whitespacesAndNewlines)
                     let origTrimmed = baseText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trText.isEmpty && !origTrimmed.isEmpty && origTrimmed != "♪" && trText != origTrimmed {
-                        finalContent = "\(baseText)\n\(trText)"
+                    if !trText.isEmpty && !origTrimmed.isEmpty && origTrimmed != "♪" {
+                        switch effectiveMode {
+                        case .bilingual:
+                            if trText != origTrimmed {
+                                finalContent = "\(baseText)\n\(trText)"
+                            }
+                        case .translationOnly:
+                            finalContent = trText
+                        case .originalOnly:
+                            break
+                        }
                     }
                 }
                 return LyricsLine.with {
@@ -83,7 +95,7 @@ struct LyricsDto {
             }
 
             if let effectiveTranslation,
-               !bilingual.enabled || bilingual.nativeDisplayMode != .off {
+               !translationActive || bilingual.nativeDisplayMode != .off {
                 lyricsData.translation = LyricsTranslation.with {
                     $0.languageCode = effectiveTranslation.languageCode
                     $0.lines = effectiveTranslation.lines

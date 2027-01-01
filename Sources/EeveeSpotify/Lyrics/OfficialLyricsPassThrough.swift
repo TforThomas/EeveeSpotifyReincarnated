@@ -43,17 +43,16 @@ func officialPayloadHasSyllables(_ buffer: Data) -> Bool {
     OfficialPayloadWire.hasSyllables(in: buffer)
 }
 
-/// Feeds the custom lyrics view from the official payload on the non-cascade pass-through path.
+/// Feeds the live lyrics store from the official payload on the non-cascade pass-through path so both the
+/// custom lyrics view and Spotify's native full-screen bilingual controls have the synced lines available.
 func publishOfficialKaraokeLyrics(trackId: String?, lyrics: Lyrics) {
     guard let trackId, !trackId.isEmpty,
-          UserDefaults.karaokeOptions.enabled,
-          UserDefaults.customLyricsViewSourceAllowed,
           KaraokeLyricsStore.shared.lyrics(forTrackId: trackId) == nil else { return }
     let merged = CascadeLyrics.official(trackId: trackId, lyrics: lyrics, fetchedAt: Date())
     guard let karaoke = merged.karaokeForChannelB() else { return }
     KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: karaoke)
     BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(trackId: trackId, lyrics: karaoke)
-    writeDebugLog("[Lyrics] official line-synced fill published to custom lyrics view for \(trackId)")
+    writeDebugLog("[Lyrics] official line-synced fill published to lyrics store for \(trackId)")
 }
 
 /// Answers a lyrics request Spotify itself answered with an error status — the response shape for tracks with

@@ -208,6 +208,11 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
     // stays until the fetch ends, so asking again for the same song never hides it.
     let karaokeMark = KaraokeLyricsStore.shared.mark()
     defer { KaraokeLyricsStore.shared.settle(trackId: searchQuery.spotifyTrackId, since: karaokeMark) }
+
+    BilingualLyricsCoordinator.shared.reportStatus(
+        .fetchingLyrics(sourceName: source.description),
+        forTrackId: searchQuery.spotifyTrackId
+    )
     
     do {
         lyricsDto = try LyricsRetryLimit.shared.fetch("\(source.rawValue)|\(options)|\(searchQuery)") {
@@ -231,10 +236,15 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
             && !searchQuery.primaryArtist.isEmpty
         if canFallbackToGenius {
             source = .genius
+            BilingualLyricsCoordinator.shared.reportStatus(
+                .fetchingLyrics(sourceName: source.description),
+                forTrackId: searchQuery.spotifyTrackId
+            )
             lyricsDto = try LyricsRetryLimit.shared.fetch("\(source.rawValue)|\(options)|\(searchQuery)") {
                 try geniusLyricsRepository.getLyrics(searchQuery, options: options)
             }
         } else {
+            BilingualLyricsCoordinator.shared.reportStatus(.idle, forTrackId: searchQuery.spotifyTrackId)
             throw error
         }
     }
@@ -248,6 +258,9 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
 
     writeDebugLog("[Lyrics] \(trackId): \(source.description), \(lyricsDto.lines.count) lines, synced=\(lyricsDto.timeSynced), metadata=\(metadataStep), reportedId=\(reportedTrackId ?? "nil")")
     publishFetchedKaraokeLyrics(lyricsDto, trackId: searchQuery.spotifyTrackId, source: source, since: karaokeMark)
+    if UserDefaults.bilingualLyricsOptions.effectiveDisplayMode == .originalOnly {
+        BilingualLyricsCoordinator.shared.reportStatus(.ready(summary: source.description), forTrackId: searchQuery.spotifyTrackId)
+    }
     savePlaybackLyrics(trackId: searchQuery.spotifyTrackId, dto: lyricsDto, source: source)
 
     let lyrics = Lyrics.with {

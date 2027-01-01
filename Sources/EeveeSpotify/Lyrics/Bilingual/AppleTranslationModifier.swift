@@ -43,9 +43,12 @@ private struct AppleTranslationTaskModifier: ViewModifier {
 
     private func prepareIfNeeded(_ job: AppleTranslationJob?) {
         guard let job else { return }
-        guard activeJob != job else { return }
+        guard activeJob != job || job.forceApply else { return }
 
         Task {
+            await MainActor.run {
+                BilingualLyricsCoordinator.shared.reportStatus(.appleTranslating, forTrackId: job.trackId)
+            }
             let availability = LanguageAvailability()
             let supported = await availability.supportedLanguages
 
@@ -97,6 +100,10 @@ private struct AppleTranslationTaskModifier: ViewModifier {
             TranslationSession.Request(sourceText: line, clientIdentifier: String(index))
         }
         guard !requests.isEmpty else { return }
+
+        await MainActor.run {
+            BilingualLyricsCoordinator.shared.reportStatus(.appleTranslating, forTrackId: job.trackId)
+        }
 
         do {
             let responses = try await session.translations(from: requests)

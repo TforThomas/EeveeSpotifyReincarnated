@@ -16,6 +16,7 @@ final class KaraokeLyricsViewModel: ObservableObject {
     private var observer: NSObjectProtocol?
     private var retryWork: DispatchWorkItem?
     private var attempts = 0
+    private var lastForcedRevision = 0
 
     private let maxAttempts = 4
     /// While a source is still looking: some take longer than the attempts above.
@@ -25,6 +26,7 @@ final class KaraokeLyricsViewModel: ObservableObject {
     init(trackId: String?, lyrics: KaraokeLyricsDto, onNoLyrics: @escaping () -> Void) {
         self.trackId = trackId
         self.onNoLyrics = onNoLyrics
+        self.lastForcedRevision = trackId.map { KaraokeLyricsStore.shared.forcedRevision(forTrackId: $0) } ?? 0
         refreshTimingOffset()
         apply(lyrics)
         observer = NotificationCenter.default.addObserver(
@@ -56,12 +58,18 @@ final class KaraokeLyricsViewModel: ObservableObject {
         }
 
         let stored = KaraokeLyricsStore.shared.lyrics(forTrackId: playing)
+        let forcedRev = KaraokeLyricsStore.shared.forcedRevision(forTrackId: playing)
         if playing != trackId {
             retryWork?.cancel()
             retryWork = nil
             attempts = 0
             trackId = playing
+            lastForcedRevision = forcedRev
             refreshTimingOffset()
+            apply(stored)
+        } else if let stored, forcedRev != lastForcedRevision {
+            // User explicitly switched lyrics source or translation provider: always replace immediately.
+            lastForcedRevision = forcedRev
             apply(stored)
         } else if let stored, CascadeLyrics.channelBShouldUpgrade(current: lyrics, stored: stored) {
             // Same track, better payload (audit B-4): real word sync that landed after this view opened

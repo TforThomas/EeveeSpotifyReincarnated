@@ -426,6 +426,7 @@ struct EeveeSpotify: Tweak {
             activateEeveeProbes()
             activateSponsorBlock()
             activateKaraokeHooks()
+            activateBilingualPlaybackUI()
             return
         }
 
@@ -469,5 +470,6 @@ struct EeveeSpotify: Tweak {
         activateEeveeProbes()
         activateSponsorBlock()
         activateKaraokeHooks()
+        activateBilingualPlaybackUI()
     }
 }

@@ -142,5 +142,24 @@ check(roundTripped?.lines.first?.translation == "你好"
 let emptyOpts = try? JSONDecoder().decode(BilingualLyricsOptions.self, from: Data("{}".utf8))
 check(emptyOpts == BilingualLyricsOptions(), "BilingualLyricsOptions decodes tolerantly from empty JSON")
 
+let legacyDisabledOpts = try? JSONDecoder().decode(BilingualLyricsOptions.self, from: Data(#"{"enabled":false}"#.utf8))
+check(legacyDisabledOpts?.enabled == false && legacyDisabledOpts?.effectiveDisplayMode == .originalOnly,
+      "legacy enabled=false JSON maps to originalOnly displayMode")
+
+var modeOpts = BilingualLyricsOptions()
+modeOpts.setDisplayMode(.translationOnly)
+check(modeOpts.enabled == true && modeOpts.effectiveDisplayMode == .translationOnly,
+      "setDisplayMode(.translationOnly) enables bilingual and selects translationOnly")
+modeOpts.setDisplayMode(.originalOnly)
+check(modeOpts.enabled == false && modeOpts.effectiveDisplayMode == .originalOnly,
+      "setDisplayMode(.originalOnly) disables bilingual and selects originalOnly")
+modeOpts.setDisplayMode(.bilingual)
+modeOpts.preferredTranslationSource = .appleTranslate
+let encodedModeOpts = try? JSONEncoder().encode(modeOpts)
+let decodedModeOpts = encodedModeOpts.flatMap { try? JSONDecoder().decode(BilingualLyricsOptions.self, from: $0) }
+check(decodedModeOpts?.displayMode == .bilingual
+      && decodedModeOpts?.preferredTranslationSource == .appleTranslate,
+      "BilingualLyricsOptions round-trips displayMode and preferredTranslationSource")
+
 print(failures == 0 ? "BilingualCacheAndLanguage: all checks passed" : "BilingualCacheAndLanguage: \(failures) failed")
 exit(failures == 0 ? 0 : 1)

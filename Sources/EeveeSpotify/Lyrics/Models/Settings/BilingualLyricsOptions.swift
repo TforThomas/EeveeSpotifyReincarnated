@@ -72,9 +72,46 @@ enum BilingualTargetLanguage: String, Codable, CaseIterable, Hashable {
     }
 }
 
+/// Which text lines are rendered in real-time lyrics views and native lyrics.
+enum BilingualDisplayMode: String, Codable, CaseIterable, Hashable {
+    /// Original lyrics only (bilingual translation hidden).
+    case originalOnly
+    /// Original lyrics with translated subtitle underneath.
+    case bilingual
+    /// Translated text as primary line (gracefully falls back to original when a line has no translation).
+    case translationOnly
+
+    var displayName: String {
+        "bilingual_display_mode_\(rawValue)".localized
+    }
+}
+
+/// Preferred translation source selectable manually from the playback sheet or settings.
+enum BilingualTranslationSourcePreference: String, Codable, CaseIterable, Hashable {
+    case auto
+    case netease
+    case amll
+    case lrcRed
+    case liriQo
+    case unison
+    case appleTranslate
+
+    var displayName: String {
+        switch self {
+        case .auto: return "bilingual_tr_source_auto".localized
+        case .netease: return "NetEase"
+        case .amll: return "AMLL TTML DB"
+        case .lrcRed: return "lrc.red"
+        case .liriQo: return "LiriQo"
+        case .unison: return "Unison"
+        case .appleTranslate: return "bilingual_tr_source_apple".localized
+        }
+    }
+}
+
 /// How bilingual translations appear inside Spotify's native lyrics view (Channel A).
 enum BilingualNativeDisplayMode: String, Codable, CaseIterable, Hashable {
-    /// Appends the translation on a second line inside each lyric row (`Original\nTranslation`),
+    /// Formats each lyric row according to `displayMode` (`Original\nTranslation` or `Translation`),
     /// working reliably across Spotify versions without requiring server-side translation flags.
     case dualLine
     /// Populates only Spotify's protobuf `LyricsData.translation` slot.
@@ -90,7 +127,9 @@ enum BilingualNativeDisplayMode: String, Codable, CaseIterable, Hashable {
 /// User-configurable preferences for the bilingual real-time lyrics engine.
 struct BilingualLyricsOptions: Codable, Hashable {
     var enabled: Bool = true
+    var displayMode: BilingualDisplayMode = .bilingual
     var targetLanguage: BilingualTargetLanguage = .auto
+    var preferredTranslationSource: BilingualTranslationSourcePreference = .auto
     /// When the active lyrics source has no target-language translation, query translation-capable
     /// providers (NetEase, AMLL TTML DB, lrc.red, LiriQo) and align to the active timeline.
     var crossSourceLookup: Bool = true
@@ -103,9 +142,22 @@ struct BilingualLyricsOptions: Codable, Hashable {
     /// Display translation provider / machine-translation attribution in the custom lyrics footer.
     var showSourceAttribution: Bool = true
 
+    /// Effective display mode taking the master `enabled` toggle into account.
+    var effectiveDisplayMode: BilingualDisplayMode {
+        enabled ? displayMode : .originalOnly
+    }
+
+    /// Updates both `displayMode` and `enabled` together so the playback sheet and settings stay in sync.
+    mutating func setDisplayMode(_ mode: BilingualDisplayMode) {
+        displayMode = mode
+        enabled = (mode != .originalOnly)
+    }
+
     init(
         enabled: Bool = true,
+        displayMode: BilingualDisplayMode = .bilingual,
         targetLanguage: BilingualTargetLanguage = .auto,
+        preferredTranslationSource: BilingualTranslationSourcePreference = .auto,
         crossSourceLookup: Bool = true,
         systemTranslationFallback: Bool = true,
         showInCustomView: Bool = true,
@@ -113,7 +165,9 @@ struct BilingualLyricsOptions: Codable, Hashable {
         showSourceAttribution: Bool = true
     ) {
         self.enabled = enabled
+        self.displayMode = displayMode
         self.targetLanguage = targetLanguage
+        self.preferredTranslationSource = preferredTranslationSource
         self.crossSourceLookup = crossSourceLookup
         self.systemTranslationFallback = systemTranslationFallback
         self.showInCustomView = showInCustomView
@@ -123,7 +177,9 @@ struct BilingualLyricsOptions: Codable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case enabled
+        case displayMode
         case targetLanguage
+        case preferredTranslationSource
         case crossSourceLookup
         case systemTranslationFallback
         case showInCustomView
@@ -134,10 +190,21 @@ struct BilingualLyricsOptions: Codable, Hashable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        if let rawDisplay = try container.decodeIfPresent(String.self, forKey: .displayMode),
+           let parsed = BilingualDisplayMode(rawValue: rawDisplay) {
+            displayMode = parsed
+        } else {
+            displayMode = enabled ? .bilingual : .originalOnly
+        }
         if let rawLang = try container.decodeIfPresent(String.self, forKey: .targetLanguage) {
             targetLanguage = BilingualTargetLanguage(rawValue: rawLang) ?? .auto
         } else {
             targetLanguage = .auto
+        }
+        if let rawSource = try container.decodeIfPresent(String.self, forKey: .preferredTranslationSource) {
+            preferredTranslationSource = BilingualTranslationSourcePreference(rawValue: rawSource) ?? .auto
+        } else {
+            preferredTranslationSource = .auto
         }
         crossSourceLookup = try container.decodeIfPresent(Bool.self, forKey: .crossSourceLookup) ?? true
         systemTranslationFallback = try container.decodeIfPresent(Bool.self, forKey: .systemTranslationFallback) ?? true
@@ -153,7 +220,9 @@ struct BilingualLyricsOptions: Codable, Hashable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(enabled, forKey: .enabled)
+        try container.encode(displayMode.rawValue, forKey: .displayMode)
         try container.encode(targetLanguage.rawValue, forKey: .targetLanguage)
+        try container.encode(preferredTranslationSource.rawValue, forKey: .preferredTranslationSource)
         try container.encode(crossSourceLookup, forKey: .crossSourceLookup)
         try container.encode(systemTranslationFallback, forKey: .systemTranslationFallback)
         try container.encode(showInCustomView, forKey: .showInCustomView)

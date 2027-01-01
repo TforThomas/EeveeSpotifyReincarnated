@@ -49,6 +49,7 @@ struct EeveeLyricsSettingsView: View {
             BilingualLyricsCoordinator.shared.invalidateForSettingsChange()
         }
         .onAppear {
+            bilingualOptions = UserDefaults.bilingualLyricsOptions
             bilingualCacheCount = BilingualTranslationCache.shared.cachedDiskCount()
         }
         .onChange(of: globalTimingMs) { newValue in

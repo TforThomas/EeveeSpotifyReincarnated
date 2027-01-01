@@ -1,6 +1,66 @@
 import Foundation
 import Combine
 
+/// Live activity status displayed as a subtle pill on the lyrics playback surface.
+enum BilingualActivityStatus: Equatable {
+    case idle
+    case fetchingLyrics(sourceName: String)
+    case fetchingTranslation(sourceName: String?)
+    case appleTranslating
+    case ready(summary: String)
+    case unavailable(reason: String)
+
+    var isBusy: Bool {
+        switch self {
+        case .fetchingLyrics, .fetchingTranslation, .appleTranslating:
+            return true
+        case .idle, .ready, .unavailable:
+            return false
+        }
+    }
+
+    var displayText: String {
+        switch self {
+        case .idle:
+            return ""
+        case .fetchingLyrics(let sourceName):
+            if sourceName.isEmpty {
+                return "bilingual_status_fetching_lyrics".localized
+            }
+            return String(format: "bilingual_status_fetching_lyrics_from".localized, sourceName)
+        case .fetchingTranslation(let sourceName):
+            if let sourceName, !sourceName.isEmpty {
+                return String(format: "bilingual_status_fetching_translation_from".localized, sourceName)
+            }
+            return "bilingual_status_fetching_translation".localized
+        case .appleTranslating:
+            return "bilingual_status_apple_translating".localized
+        case .ready(let summary):
+            if summary.isEmpty {
+                return "bilingual_status_ready".localized
+            }
+            return String(format: "bilingual_status_ready_from".localized, summary)
+        case .unavailable(let reason):
+            return reason
+        }
+    }
+}
+
+/// Main-thread SwiftUI observable state shared across the status pill, playback control sheet,
+/// Eevee Karaoke view, and Spotify's native full-screen lyrics live overlay.
+final class BilingualUIState: ObservableObject {
+    @Published var status: BilingualActivityStatus = .idle
+    @Published var displayMode: BilingualDisplayMode = UserDefaults.bilingualLyricsOptions.effectiveDisplayMode
+    @Published var preferredTranslationSource: BilingualTranslationSourcePreference = UserDefaults.bilingualLyricsOptions.preferredTranslationSource
+    @Published var targetLanguage: BilingualTargetLanguage = UserDefaults.bilingualLyricsOptions.targetLanguage
+    @Published var activeManualLyricsSource: [String: LyricsSource] = [:]
+    @Published var activeManualTranslationSource: [String: BilingualTranslationSourcePreference] = [:]
+    /// Tracks for which Spotify's native full-screen lyrics view should render the live overlay
+    /// (because display mode changed, manual source was picked, or an async translation arrived).
+    @Published var nativeLiveOverrideTrackIds: Set<String> = []
+    @Published var revision: UInt64 = 0
+}
+
 /// A pending on-device Apple Translation batch request triggered by `BilingualLyricsCoordinator`
 /// and executed inside the active SwiftUI view hierarchy via `.translationTask`.
 struct AppleTranslationJob: Equatable {
@@ -15,6 +75,28 @@ struct AppleTranslationJob: Equatable {
     let uniqueLines: [String]
     /// For each non-background lyric line index, the index into `uniqueLines` (or nil for empty/note lines).
     let lineToUniqueIndex: [Int?]
+    /// True when the user explicitly chose Apple Translate and wants it to replace any existing translation.
+    let forceApply: Bool
+
+    init(
+        generation: UInt64,
+        trackId: String,
+        contentHash: String,
+        sourceLanguage: String?,
+        targetLanguage: String,
+        uniqueLines: [String],
+        lineToUniqueIndex: [Int?],
+        forceApply: Bool = false
+    ) {
+        self.generation = generation
+        self.trackId = trackId
+        self.contentHash = contentHash
+        self.sourceLanguage = sourceLanguage
+        self.targetLanguage = targetLanguage
+        self.uniqueLines = uniqueLines
+        self.lineToUniqueIndex = lineToUniqueIndex
+        self.forceApply = forceApply
+    }
 }
 
 /// SwiftUI-observable bridge between `BilingualLyricsCoordinator` and `.translationTask` on iOS 18+.
@@ -23,7 +105,8 @@ final class AppleTranslationBridge: ObservableObject {
 
     func schedule(_ job: AppleTranslationJob) {
         DispatchQueue.main.async {
-            if self.pendingJob?.trackId == job.trackId
+            if !job.forceApply
+                && self.pendingJob?.trackId == job.trackId
                 && self.pendingJob?.contentHash == job.contentHash
                 && self.pendingJob?.targetLanguage == job.targetLanguage {
                 return
@@ -45,13 +128,15 @@ final class AppleTranslationBridge: ObservableObject {
 /// - Progressive enrichment priority:
 ///   1. Provider native translation matching target language
 ///   2. Persistent local translation cache (`BilingualTranslationCache`)
-///   3. Bounded concurrent cross-source lookup (NetEase, AMLL TTML DB, lrc.red, LiriQo) + monotonic DP alignment
+///   3. Bounded concurrent cross-source lookup (NetEase, AMLL TTML DB, lrc.red, LiriQo, Unison) + monotonic DP alignment
 ///   4. On-device Apple Translation fallback (iOS 18+) with repeated-line deduplication
-/// - Every async completion validates generation + trackId + contentHash so stale songs never overwrite active UI.
+/// - Also coordinates live display-mode switching (`originalOnly` / `bilingual` / `translationOnly`),
+///   manual lyrics/translation source switching, and real-time UI status reporting.
 final class BilingualLyricsCoordinator {
     static let shared = BilingualLyricsCoordinator()
 
     let appleTranslationBridge = AppleTranslationBridge()
+    let uiState = BilingualUIState()
 
     private let lock = NSLock()
     private var generation: UInt64 = 0
@@ -59,6 +144,7 @@ final class BilingualLyricsCoordinator {
     private var inFlightKeys = Set<String>()
     /// Language pairs the user declined to download or that Apple Translation reported unsupported this session.
     private var skippedApplePairs = Set<String>()
+    private var statusClearWorkItem: DispatchWorkItem?
 
     private let circuitBreaker = BilingualProviderCircuitBreaker(failureThreshold: 3, cooldown: 60)
     private let workQueue = DispatchQueue(label: "com.eevee.bilingual.coordinator", qos: .userInitiated, attributes: .concurrent)
@@ -70,6 +156,386 @@ final class BilingualLyricsCoordinator {
 
     private init() {}
 
+    // MARK: - Live UI State & Status Reporting
+
+    func reportStatus(_ status: BilingualActivityStatus, forTrackId trackId: String? = nil) {
+        if let trackId,
+           let playing = KaraokePlaybackTracker.shared.currentTrackId(),
+           !playing.isEmpty,
+           trackId != playing {
+            // Ignore background prefetch status updates for non-playing tracks.
+            return
+        }
+        DispatchQueue.main.async {
+            self.statusClearWorkItem?.cancel()
+            self.statusClearWorkItem = nil
+            self.uiState.status = status
+
+            switch status {
+            case .ready:
+                let item = DispatchWorkItem { [weak self] in
+                    if case .ready = self?.uiState.status {
+                        self?.uiState.status = .idle
+                    }
+                }
+                self.statusClearWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: item)
+            case .unavailable:
+                let item = DispatchWorkItem { [weak self] in
+                    if case .unavailable = self?.uiState.status {
+                        self?.uiState.status = .idle
+                    }
+                }
+                self.statusClearWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: item)
+            default:
+                break
+            }
+        }
+    }
+
+    func markNativeLiveOverride(forTrackId trackId: String?) {
+        guard let trackId, !trackId.isEmpty else { return }
+        DispatchQueue.main.async {
+            if self.uiState.nativeLiveOverrideTrackIds.count > 24 {
+                self.uiState.nativeLiveOverrideTrackIds.removeAll()
+            }
+            self.uiState.nativeLiveOverrideTrackIds.insert(trackId)
+            self.uiState.revision &+= 1
+        }
+    }
+
+    func syncStateFromUserDefaults() {
+        let options = UserDefaults.bilingualLyricsOptions
+        DispatchQueue.main.async {
+            self.uiState.displayMode = options.effectiveDisplayMode
+            self.uiState.preferredTranslationSource = options.preferredTranslationSource
+            self.uiState.targetLanguage = options.targetLanguage
+            self.uiState.revision &+= 1
+        }
+    }
+
+    // MARK: - Playback Controls (Display Mode, Target Language, Manual Sources)
+
+    /// Switches between `originalOnly`, `bilingual`, and `translationOnly` live across both
+    /// Spotify's native full-screen lyrics page and Eevee's custom lyrics view.
+    func setDisplayMode(_ mode: BilingualDisplayMode, forTrackId trackId: String? = nil) {
+        var options = UserDefaults.bilingualLyricsOptions
+        options.setDisplayMode(mode)
+        UserDefaults.bilingualLyricsOptions = options
+
+        let resolvedTrackId = trackId ?? KaraokePlaybackTracker.shared.currentTrackId()
+
+        DispatchQueue.main.async {
+            self.uiState.displayMode = mode
+            self.uiState.revision &+= 1
+            if let resolvedTrackId, !resolvedTrackId.isEmpty {
+                self.uiState.nativeLiveOverrideTrackIds.insert(resolvedTrackId)
+            }
+        }
+
+        if mode == .originalOnly {
+            appleTranslationBridge.clear()
+            reportStatus(.idle)
+        } else if let resolvedTrackId,
+                  !resolvedTrackId.isEmpty,
+                  let current = KaraokeLyricsStore.shared.lyrics(forTrackId: resolvedTrackId) {
+            enrichKaraokeLyricsIfNeeded(trackId: resolvedTrackId, lyrics: current)
+        }
+
+        KaraokeLyricsStore.shared.notify()
+    }
+
+    /// Updates target language live from the playback control sheet and triggers re-translation.
+    func setTargetLanguage(_ language: BilingualTargetLanguage, forTrackId trackId: String? = nil) {
+        var options = UserDefaults.bilingualLyricsOptions
+        options.targetLanguage = language
+        UserDefaults.bilingualLyricsOptions = options
+
+        let resolvedTrackId = trackId ?? KaraokePlaybackTracker.shared.currentTrackId()
+        invalidateForSettingsChange()
+
+        if let resolvedTrackId, !resolvedTrackId.isEmpty {
+            markNativeLiveOverride(forTrackId: resolvedTrackId)
+            if options.effectiveDisplayMode != .originalOnly,
+               let current = KaraokeLyricsStore.shared.lyrics(forTrackId: resolvedTrackId) {
+                enrichKaraokeLyricsIfNeeded(trackId: resolvedTrackId, lyrics: current, forceRefresh: true)
+            }
+        }
+    }
+
+    /// Manually fetches lyrics for `trackId` from `source` (or the default source if `nil`),
+    /// replacing the currently displayed lyrics live without restarting Spotify.
+    func selectManualLyricsSource(
+        _ source: LyricsSource?,
+        forTrackId trackId: String,
+        persistAsDefault: Bool = false
+    ) {
+        guard !trackId.isEmpty else { return }
+
+        if persistAsDefault, let source {
+            UserDefaults.lyricsSource = source
+        }
+
+        let targetSource: LyricsSource
+        if let source {
+            targetSource = source
+        } else {
+            let configured = UserDefaults.lyricsSource
+            targetSource = configured.isReplacingLyrics ? configured : .netease
+        }
+
+        let gen = advanceGeneration(for: trackId)
+        appleTranslationBridge.clear(ifTrackId: trackId)
+        markNativeLiveOverride(forTrackId: trackId)
+
+        DispatchQueue.main.async {
+            if let source {
+                self.uiState.activeManualLyricsSource[trackId] = source
+            } else {
+                self.uiState.activeManualLyricsSource.removeValue(forKey: trackId)
+            }
+            self.uiState.revision &+= 1
+        }
+
+        reportStatus(.fetchingLyrics(sourceName: targetSource.description), forTrackId: trackId)
+
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.isGenerationCurrent(gen, trackId: trackId) else { return }
+
+            let resolved = resolveLyricsSearchQuery(trackId: trackId)
+            let query = resolved.query
+
+            if targetSource.needsMetadata && (query.title.isEmpty || query.primaryArtist.isEmpty) {
+                self.reportStatus(
+                    .unavailable(reason: "bilingual_status_no_metadata".localized),
+                    forTrackId: trackId
+                )
+                return
+            }
+
+            do {
+                let mark = KaraokeLyricsStore.shared.mark()
+                guard let dto = try self.fetchDto(from: targetSource, query: query) else {
+                    self.reportStatus(
+                        .unavailable(reason: String(format: "bilingual_status_lyrics_not_found".localized, targetSource.description)),
+                        forTrackId: trackId
+                    )
+                    return
+                }
+                guard self.isGenerationCurrent(gen, trackId: trackId) else { return }
+
+                let providerKey = LyricsSourceID(targetSource).description.lowercased()
+                let karaoke: KaraokeLyricsDto?
+                if let parsed = KaraokeLyricsStore.shared.lyrics(forTrackId: trackId, providerKey: providerKey, since: mark),
+                   !parsed.lines.isEmpty {
+                    var attributed = parsed
+                    if attributed.providerName == nil {
+                        attributed.providerName = targetSource.description
+                    }
+                    karaoke = attributed
+                } else {
+                    karaoke = KaraokeLyricsDto.lineSynced(
+                        from: dto,
+                        providerName: dto.providerCredit ?? targetSource.description,
+                        allowUnsynced: true
+                    )
+                }
+
+                guard let finalKaraoke = karaoke, !finalKaraoke.lines.isEmpty else {
+                    self.reportStatus(
+                        .unavailable(reason: String(format: "bilingual_status_lyrics_not_found".localized, targetSource.description)),
+                        forTrackId: trackId
+                    )
+                    return
+                }
+
+                KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: finalKaraoke, forced: true)
+                self.markNativeLiveOverride(forTrackId: trackId)
+                writeDebugLog("[Bilingual] \(trackId): manual lyrics source switched to \(targetSource.description) (\(finalKaraoke.lines.count) lines)")
+
+                let options = UserDefaults.bilingualLyricsOptions
+                if options.effectiveDisplayMode != .originalOnly {
+                    self.enrichKaraokeLyricsIfNeeded(
+                        trackId: trackId,
+                        lyrics: finalKaraoke,
+                        sourceHint: targetSource,
+                        forceRefresh: true
+                    )
+                } else {
+                    self.reportStatus(.ready(summary: targetSource.description), forTrackId: trackId)
+                }
+            } catch {
+                writeDebugLog("[Bilingual] \(trackId): manual lyrics fetch from \(targetSource.description) failed: \(error)")
+                self.reportStatus(
+                    .unavailable(reason: String(format: "bilingual_status_lyrics_not_found".localized, targetSource.description)),
+                    forTrackId: trackId
+                )
+            }
+        }
+    }
+
+    /// Manually selects a translation source for `trackId` (`.auto`, a specific online provider,
+    /// or `.appleTranslate`), re-translating live and updating the active lyrics screen.
+    func selectManualTranslationSource(
+        _ preference: BilingualTranslationSourcePreference,
+        forTrackId trackId: String,
+        persistAsDefault: Bool = false
+    ) {
+        guard !trackId.isEmpty else { return }
+
+        var options = UserDefaults.bilingualLyricsOptions
+        if persistAsDefault {
+            options.preferredTranslationSource = preference
+        }
+        if options.effectiveDisplayMode == .originalOnly {
+            options.setDisplayMode(.bilingual)
+        }
+        UserDefaults.bilingualLyricsOptions = options
+
+        DispatchQueue.main.async {
+            if persistAsDefault {
+                self.uiState.preferredTranslationSource = preference
+            }
+            self.uiState.displayMode = options.effectiveDisplayMode
+            self.uiState.activeManualTranslationSource[trackId] = preference
+            self.uiState.nativeLiveOverrideTrackIds.insert(trackId)
+            self.uiState.revision &+= 1
+        }
+
+        guard let current = KaraokeLyricsStore.shared.lyrics(forTrackId: trackId), !current.lines.isEmpty else {
+            reportStatus(.unavailable(reason: "bilingual_status_no_lyrics".localized), forTrackId: trackId)
+            return
+        }
+
+        let targetLang = options.targetLanguage.resolvedCode
+        let nonBgLines = current.lines.filter { !$0.isBackground }
+        let originalTexts = nonBgLines.map(\.plainText)
+        guard !originalTexts.isEmpty else { return }
+        let contentHash = BilingualLanguageHelper.lyricsContentHash(originalTexts)
+        let gen = advanceGeneration(for: trackId)
+        appleTranslationBridge.clear(ifTrackId: trackId)
+
+        switch preference {
+        case .auto:
+            enrichKaraokeLyricsIfNeeded(trackId: trackId, lyrics: current, forceRefresh: true)
+
+        case .appleTranslate:
+            if #available(iOS 18.0, *) {
+                // Allow retrying Apple Translate even if previously skipped this session.
+                let detected = BilingualLanguageHelper.detectLanguage(of: originalTexts)
+                let pairKey = "\(detected ?? "auto")->\(targetLang)"
+                lock.lock()
+                skippedApplePairs.remove(pairKey)
+                lock.unlock()
+
+                reportStatus(.appleTranslating, forTrackId: trackId)
+                scheduleAppleTranslationIfEligible(
+                    generation: gen,
+                    trackId: trackId,
+                    contentHash: contentHash,
+                    originalTexts: originalTexts,
+                    targetLanguage: targetLang,
+                    forceApply: true
+                )
+            } else {
+                reportStatus(
+                    .unavailable(reason: "bilingual_status_apple_ios18".localized),
+                    forTrackId: trackId
+                )
+            }
+
+        case .netease, .amll, .lrcRed, .liriQo, .unison:
+            guard let source = Self.lyricsSource(for: preference) else { return }
+            reportStatus(.fetchingTranslation(sourceName: preference.displayName), forTrackId: trackId)
+            let primaryTimed = nonBgLines.map { BilingualAlignment.TimedLine(text: $0.plainText, startMs: $0.startMs) }
+
+            workQueue.async { [weak self] in
+                guard let self, self.isGenerationCurrent(gen, trackId: trackId) else { return }
+                let resolved = resolveLyricsSearchQuery(trackId: trackId)
+                let query = resolved.query
+
+                if source.needsMetadata && (query.title.isEmpty || query.primaryArtist.isEmpty) {
+                    self.reportStatus(
+                        .unavailable(reason: "bilingual_status_no_metadata".localized),
+                        forTrackId: trackId
+                    )
+                    return
+                }
+
+                do {
+                    guard let dto = try self.fetchDto(from: source, query: query),
+                          let tr = dto.translation else {
+                        self.reportStatus(
+                            .unavailable(reason: String(format: "bilingual_status_translation_not_found".localized, preference.displayName)),
+                            forTrackId: trackId
+                        )
+                        return
+                    }
+                    guard self.isGenerationCurrent(gen, trackId: trackId) else { return }
+
+                    let donorLines = dto.lines.enumerated().map { idx, line in
+                        BilingualAlignment.DonorLine(
+                            text: line.content,
+                            startMs: line.offsetMs,
+                            translation: idx < tr.lines.count ? tr.lines[idx] : nil
+                        )
+                    }
+                    guard let aligned = BilingualAlignment.alignCrossSource(
+                        primary: primaryTimed,
+                        donor: donorLines
+                    ) else {
+                        self.reportStatus(
+                            .unavailable(reason: String(format: "bilingual_status_translation_not_found".localized, preference.displayName)),
+                            forTrackId: trackId
+                        )
+                        return
+                    }
+
+                    let flatLines = aligned.translations.map { $0 ?? "" }
+                    guard let verified = LyricsTranslationVerification.verified(
+                        LyricsTranslationDto(languageCode: tr.languageCode, lines: flatLines),
+                        originalLines: originalTexts
+                    ) else {
+                        self.reportStatus(
+                            .unavailable(reason: String(format: "bilingual_status_translation_not_found".localized, preference.displayName)),
+                            forTrackId: trackId
+                        )
+                        return
+                    }
+
+                    let mappedLines = verified.lines.map { $0.isEmpty ? nil : $0 }
+                    let providerName = dto.providerCredit ?? source.description
+                    BilingualTranslationCache.shared.save(
+                        contentHash: contentHash,
+                        targetLanguage: targetLang,
+                        origin: .user,
+                        providerName: providerName,
+                        lines: mappedLines
+                    )
+                    self.applyAndPublish(
+                        trackId: trackId,
+                        generation: gen,
+                        contentHash: contentHash,
+                        translations: mappedLines,
+                        languageCode: verified.languageCode,
+                        origin: .user,
+                        providerName: providerName,
+                        forceApply: true
+                    )
+                    self.reportStatus(.ready(summary: providerName), forTrackId: trackId)
+                } catch {
+                    writeDebugLog("[Bilingual] \(trackId): manual translation fetch from \(source.description) failed: \(error)")
+                    self.reportStatus(
+                        .unavailable(reason: String(format: "bilingual_status_translation_not_found".localized, preference.displayName)),
+                        forTrackId: trackId
+                    )
+                }
+            }
+        }
+    }
+
     // MARK: - Lifecycle
 
     func invalidateForSettingsChange() {
@@ -79,6 +545,7 @@ final class BilingualLyricsCoordinator {
         skippedApplePairs.removeAll()
         lock.unlock()
         appleTranslationBridge.clear()
+        syncStateFromUserDefaults()
         KaraokeLyricsStore.shared.notify()
     }
 
@@ -92,7 +559,17 @@ final class BilingualLyricsCoordinator {
         lock.unlock()
         if changed {
             appleTranslationBridge.clear()
+            reportStatus(.idle)
         }
+    }
+
+    private func advanceGeneration(for trackId: String) -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        activeTrackId = trackId
+        generation &+= 1
+        inFlightKeys = inFlightKeys.filter { !$0.hasPrefix("\(trackId)|") }
+        return generation
     }
 
     private func currentGeneration(for trackId: String) -> UInt64 {
@@ -117,7 +594,7 @@ final class BilingualLyricsCoordinator {
     /// without blocking Spotify's lyrics response.
     func cachedTranslation(for lines: [String], targetLanguage: String? = nil) -> LyricsTranslationDto? {
         let options = UserDefaults.bilingualLyricsOptions
-        guard options.enabled else { return nil }
+        guard options.effectiveDisplayMode != .originalOnly else { return nil }
         let target = targetLanguage ?? options.targetLanguage.resolvedCode
         guard BilingualLanguageHelper.needsTranslation(lines: lines, targetCode: target) else { return nil }
 
@@ -132,17 +609,18 @@ final class BilingualLyricsCoordinator {
         )
     }
 
-    // MARK: - Asynchronous enrichment for Channel B (Real-Time Custom Lyrics View)
+    // MARK: - Asynchronous enrichment for Channel B & Native Live Overlay
 
     /// Enriches a published `KaraokeLyricsDto` with bilingual translations asynchronously.
     /// Never blocks the caller or modifies existing word/line timing.
     func enrichKaraokeLyricsIfNeeded(
         trackId: String,
         lyrics: KaraokeLyricsDto,
-        sourceHint: LyricsSource? = nil
+        sourceHint: LyricsSource? = nil,
+        forceRefresh: Bool = false
     ) {
         let options = UserDefaults.bilingualLyricsOptions
-        guard options.enabled, !trackId.isEmpty, !lyrics.lines.isEmpty else { return }
+        guard options.effectiveDisplayMode != .originalOnly, !trackId.isEmpty, !lyrics.lines.isEmpty else { return }
 
         let targetLang = options.targetLanguage.resolvedCode
         let nonBgLines = lyrics.lines.filter { !$0.isBackground }
@@ -150,17 +628,21 @@ final class BilingualLyricsCoordinator {
         guard !originalTexts.isEmpty else { return }
 
         let contentHash = BilingualLanguageHelper.lyricsContentHash(originalTexts)
+        let preferredSource = options.preferredTranslationSource
 
-        // 1. Already has a target-language translation: persist to local cache for instant reuse and finish.
-        if lyrics.hasTranslations,
+        // 1. Already has a target-language translation (unless user explicitly requested a refresh or forced Apple Translate).
+        if !forceRefresh,
+           preferredSource != .appleTranslate,
+           lyrics.hasTranslations,
            let existingLang = lyrics.translationLanguage,
            BilingualLanguageHelper.matchesTarget(candidateLanguage: existingLang, targetCode: targetLang) {
             let existingLines = nonBgLines.map(\.translation)
+            let credit = lyrics.translationProviderName ?? lyrics.providerName ?? "Provider"
             BilingualTranslationCache.shared.save(
                 contentHash: contentHash,
                 targetLanguage: targetLang,
                 origin: lyrics.translationOrigin ?? .provider,
-                providerName: lyrics.translationProviderName ?? lyrics.providerName ?? "Provider",
+                providerName: credit,
                 lines: existingLines
             )
             return
@@ -168,13 +650,18 @@ final class BilingualLyricsCoordinator {
 
         // 2. Skip when original lyrics are already in the user's target language.
         guard BilingualLanguageHelper.needsTranslation(lines: originalTexts, targetCode: targetLang) else {
+            if forceRefresh {
+                reportStatus(.ready(summary: lyrics.providerName ?? ""), forTrackId: trackId)
+            }
             return
         }
 
         let gen = currentGeneration(for: trackId)
 
-        // 3. Instant local cache hit (<10ms, zero network).
-        if let cached = BilingualTranslationCache.shared.lookup(contentHash: contentHash, targetLanguage: targetLang),
+        // 3. Instant local cache hit (<10ms, zero network) when not forcing a different translation source.
+        if !forceRefresh,
+           preferredSource == .auto,
+           let cached = BilingualTranslationCache.shared.lookup(contentHash: contentHash, targetLanguage: targetLang),
            cached.lines.count == nonBgLines.count {
             applyAndPublish(
                 trackId: trackId,
@@ -183,16 +670,37 @@ final class BilingualLyricsCoordinator {
                 translations: cached.lines,
                 languageCode: cached.targetLanguage,
                 origin: cached.origin,
-                providerName: cached.providerName
+                providerName: cached.providerName,
+                forceApply: false
             )
+            return
+        }
+
+        // If user set default preferred translation source to Apple Translate, go directly there on iOS 18+.
+        if preferredSource == .appleTranslate {
+            if #available(iOS 18.0, *) {
+                reportStatus(.appleTranslating, forTrackId: trackId)
+                scheduleAppleTranslationIfEligible(
+                    generation: gen,
+                    trackId: trackId,
+                    contentHash: contentHash,
+                    originalTexts: originalTexts,
+                    targetLanguage: targetLang,
+                    forceApply: forceRefresh
+                )
+            }
             return
         }
 
         let flightKey = "\(trackId)|\(contentHash)|\(targetLang)"
         lock.lock()
-        guard inFlightKeys.insert(flightKey).inserted else {
-            lock.unlock()
-            return
+        if !forceRefresh {
+            guard inFlightKeys.insert(flightKey).inserted else {
+                lock.unlock()
+                return
+            }
+        } else {
+            inFlightKeys.insert(flightKey)
         }
         lock.unlock()
 
@@ -209,15 +717,20 @@ final class BilingualLyricsCoordinator {
             guard self.isGenerationCurrent(gen, trackId: trackId) else { return }
 
             // 4. Cross-source human translation lookup (bounded concurrency + circuit breaker + 5s budget).
-            if options.crossSourceLookup,
-               !BilingualTranslationCache.shared.isRecentlyMissed(contentHash: contentHash, targetLanguage: targetLang) {
+            let shouldTryCrossSource = options.crossSourceLookup || preferredSource != .auto
+            if shouldTryCrossSource,
+               (forceRefresh || !BilingualTranslationCache.shared.isRecentlyMissed(contentHash: contentHash, targetLanguage: targetLang)) {
+                let statusHint = preferredSource == .auto ? nil : preferredSource.displayName
+                self.reportStatus(.fetchingTranslation(sourceName: statusHint), forTrackId: trackId)
+
                 if let crossHit = self.fetchCrossSourceTranslation(
                     trackId: trackId,
                     generation: gen,
                     primaryTimed: primaryTimed,
                     primaryTexts: originalTexts,
                     targetLanguage: targetLang,
-                    excludingSource: sourceHint
+                    excludingSource: forceRefresh ? nil : sourceHint,
+                    preferredSource: Self.lyricsSource(for: preferredSource)
                 ) {
                     BilingualTranslationCache.shared.save(
                         contentHash: contentHash,
@@ -233,8 +746,10 @@ final class BilingualLyricsCoordinator {
                         translations: crossHit.lines,
                         languageCode: crossHit.languageCode,
                         origin: .crossSource,
-                        providerName: crossHit.providerName
+                        providerName: crossHit.providerName,
+                        forceApply: forceRefresh
                     )
+                    self.reportStatus(.ready(summary: crossHit.providerName), forTrackId: trackId)
                     return
                 }
             }
@@ -243,14 +758,21 @@ final class BilingualLyricsCoordinator {
 
             // 5. System on-device Apple Translation fallback (iOS 18+).
             if options.systemTranslationFallback {
-                self.scheduleAppleTranslationIfEligible(
-                    generation: gen,
-                    trackId: trackId,
-                    contentHash: contentHash,
-                    originalTexts: originalTexts,
-                    targetLanguage: targetLang
-                )
+                if #available(iOS 18.0, *) {
+                    self.reportStatus(.appleTranslating, forTrackId: trackId)
+                    self.scheduleAppleTranslationIfEligible(
+                        generation: gen,
+                        trackId: trackId,
+                        contentHash: contentHash,
+                        originalTexts: originalTexts,
+                        targetLanguage: targetLang,
+                        forceApply: forceRefresh
+                    )
+                    return
+                }
             }
+
+            self.reportStatus(.idle, forTrackId: trackId)
         }
     }
 
@@ -268,7 +790,8 @@ final class BilingualLyricsCoordinator {
         primaryTimed: [BilingualAlignment.TimedLine],
         primaryTexts: [String],
         targetLanguage: String,
-        excludingSource: LyricsSource?
+        excludingSource: LyricsSource?,
+        preferredSource: LyricsSource?
     ) -> CrossSourceHit? {
         let resolved = resolveLyricsSearchQuery(trackId: trackId)
         let query = resolved.query
@@ -277,9 +800,13 @@ final class BilingualLyricsCoordinator {
         var providers: [LyricsSource] = []
         let targetIsChinese = BilingualLanguageHelper.canonicalCode(targetLanguage).hasPrefix("zh")
         if targetIsChinese {
-            providers = [.netease, .amll, .lrcRed, .liriQo]
+            providers = [.netease, .amll, .lrcRed, .liriQo, .unison]
         } else {
-            providers = [.amll, .lrcRed, .unison, .liriQo]
+            providers = [.amll, .lrcRed, .unison, .liriQo, .netease]
+        }
+        if let preferredSource {
+            providers.removeAll { $0 == preferredSource }
+            providers.insert(preferredSource, at: 0)
         }
         providers.removeAll { $0 == excludingSource }
 
@@ -318,7 +845,7 @@ final class BilingualLyricsCoordinator {
                 if alreadyWon { return }
 
                 do {
-                    guard let dto = try self.fetchDtoSilently(from: source, query: query) else {
+                    guard let dto = try self.fetchDto(from: source, query: query) else {
                         return
                     }
                     self.circuitBreaker.recordSuccess(provider: source.description)
@@ -396,18 +923,35 @@ final class BilingualLyricsCoordinator {
         return finalWinner
     }
 
-    private func fetchDtoSilently(from source: LyricsSource, query: LyricsSearchQuery) throws -> LyricsDto? {
+    private func fetchDto(from source: LyricsSource, query: LyricsSearchQuery) throws -> LyricsDto? {
         let options = UserDefaults.lyricsOptions.downloadOptions
         let repo: LyricsRepository
         switch source {
-        case .netease: repo = NeteaseLyricsRepository.shared
-        case .amll: repo = AmllLyricsRepository.shared
+        case .genius: repo = GeniusLyricsRepository()
+        case .lrclib: repo = LrclibLyricsRepository.shared
+        case .petit: repo = PetitLyricsRepository()
+        case .spicylyrics: repo = SpicyLyricsRepository.shared
         case .lrcRed: repo = LrcRedLyricsRepository.shared
         case .liriQo: repo = LiriQoLyricsRepository.shared
         case .unison: repo = UnisonLyricsRepository.shared
-        default: return nil
+        case .amll: repo = AmllLyricsRepository.shared
+        case .netease: repo = NeteaseLyricsRepository.shared
+        case .lrcmux: repo = LrcmuxLyricsRepository.shared
+        case .kugou: repo = KugouLyricsRepository.shared
+        case .notReplaced: return nil
         }
         return try repo.getLyrics(query, options: options)
+    }
+
+    private static func lyricsSource(for pref: BilingualTranslationSourcePreference) -> LyricsSource? {
+        switch pref {
+        case .netease: return .netease
+        case .amll: return .amll
+        case .lrcRed: return .lrcRed
+        case .liriQo: return .liriQo
+        case .unison: return .unison
+        case .auto, .appleTranslate: return nil
+        }
     }
 
     private static func isTransientError(_ error: Error) -> Bool {
@@ -426,15 +970,21 @@ final class BilingualLyricsCoordinator {
         trackId: String,
         contentHash: String,
         originalTexts: [String],
-        targetLanguage: String
+        targetLanguage: String,
+        forceApply: Bool = false
     ) {
         let detectedSource = BilingualLanguageHelper.detectLanguage(of: originalTexts)
         let pairKey = "\(detectedSource ?? "auto")->\(targetLanguage)"
 
-        lock.lock()
-        let isSkipped = skippedApplePairs.contains(pairKey)
-        lock.unlock()
-        if isSkipped { return }
+        if !forceApply {
+            lock.lock()
+            let isSkipped = skippedApplePairs.contains(pairKey)
+            lock.unlock()
+            if isSkipped {
+                reportStatus(.idle, forTrackId: trackId)
+                return
+            }
+        }
 
         // Deduplicate repeated chorus lines while keeping exact index mapping (§8).
         var uniqueLines: [String] = []
@@ -457,7 +1007,10 @@ final class BilingualLyricsCoordinator {
                 mapping.append(nextIdx)
             }
         }
-        guard !uniqueLines.isEmpty else { return }
+        guard !uniqueLines.isEmpty else {
+            reportStatus(.idle, forTrackId: trackId)
+            return
+        }
 
         let job = AppleTranslationJob(
             generation: gen,
@@ -466,7 +1019,8 @@ final class BilingualLyricsCoordinator {
             sourceLanguage: detectedSource,
             targetLanguage: targetLanguage,
             uniqueLines: uniqueLines,
-            lineToUniqueIndex: mapping
+            lineToUniqueIndex: mapping,
+            forceApply: forceApply
         )
         appleTranslationBridge.schedule(job)
     }
@@ -476,19 +1030,26 @@ final class BilingualLyricsCoordinator {
         translatedByUniqueIndex: [Int: String]
     ) {
         appleTranslationBridge.clear(ifTrackId: job.trackId)
-        guard !translatedByUniqueIndex.isEmpty else { return }
+        guard !translatedByUniqueIndex.isEmpty else {
+            reportStatus(.idle, forTrackId: job.trackId)
+            return
+        }
 
         let expanded: [String?] = job.lineToUniqueIndex.map { uniqueIdx in
             guard let uniqueIdx, let text = translatedByUniqueIndex[uniqueIdx] else { return nil }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         }
-        guard expanded.contains(where: { $0 != nil }) else { return }
+        guard expanded.contains(where: { $0 != nil }) else {
+            reportStatus(.idle, forTrackId: job.trackId)
+            return
+        }
 
+        let origin: LyricsTranslationOrigin = job.forceApply ? .user : .machine
         BilingualTranslationCache.shared.save(
             contentHash: job.contentHash,
             targetLanguage: job.targetLanguage,
-            origin: .machine,
+            origin: origin,
             providerName: "Apple Translate",
             lines: expanded
         )
@@ -499,9 +1060,11 @@ final class BilingualLyricsCoordinator {
             contentHash: job.contentHash,
             translations: expanded,
             languageCode: job.targetLanguage,
-            origin: .machine,
-            providerName: "Apple Translate"
+            origin: origin,
+            providerName: "Apple Translate",
+            forceApply: job.forceApply
         )
+        reportStatus(.ready(summary: "bilingual_tr_source_apple".localized), forTrackId: job.trackId)
         writeDebugLog("[Bilingual] \(job.trackId): Apple Translate completed (\(translatedByUniqueIndex.count) unique lines -> \(expanded.count) lyric lines)")
     }
 
@@ -511,10 +1074,15 @@ final class BilingualLyricsCoordinator {
         skippedApplePairs.insert(pairKey)
         lock.unlock()
         appleTranslationBridge.clear(ifTrackId: job.trackId)
+        if job.forceApply {
+            reportStatus(.unavailable(reason: "bilingual_status_apple_unavailable".localized), forTrackId: job.trackId)
+        } else {
+            reportStatus(.idle, forTrackId: job.trackId)
+        }
         writeDebugLog("[Bilingual] \(job.trackId): Apple Translate skipped for \(pairKey): \(reason)")
     }
 
-    // MARK: - Publish to live Channel B store
+    // MARK: - Publish to live Channel B store & Native Live Overlay
 
     private func applyAndPublish(
         trackId: String,
@@ -523,7 +1091,8 @@ final class BilingualLyricsCoordinator {
         translations: [String?],
         languageCode: String,
         origin: LyricsTranslationOrigin,
-        providerName: String
+        providerName: String,
+        forceApply: Bool
     ) {
         guard isGenerationCurrent(gen, trackId: trackId) else { return }
         guard let current = KaraokeLyricsStore.shared.lyrics(forTrackId: trackId) else { return }
@@ -532,8 +1101,9 @@ final class BilingualLyricsCoordinator {
         let currentTexts = current.lines.filter { !$0.isBackground }.map(\.plainText)
         guard BilingualLanguageHelper.lyricsContentHash(currentTexts) == contentHash else { return }
 
-        // Never downgrade a higher-priority translation already on screen.
-        if current.hasTranslations,
+        // Never downgrade a higher-priority translation already on screen unless user explicitly forced it.
+        if !forceApply,
+           current.hasTranslations,
            let existingOrigin = current.translationOrigin,
            let existingLang = current.translationLanguage,
            BilingualLanguageHelper.matchesTarget(candidateLanguage: existingLang, targetCode: languageCode),
@@ -548,6 +1118,9 @@ final class BilingualLyricsCoordinator {
             providerName: providerName
         )
         guard enriched.hasTranslations else { return }
-        KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: enriched)
+        KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: enriched, forced: forceApply)
+        // Enable the live overlay on Spotify's native lyrics page so asynchronously fetched translations
+        // appear immediately without reopening the page.
+        markNativeLiveOverride(forTrackId: trackId)
     }
 }
