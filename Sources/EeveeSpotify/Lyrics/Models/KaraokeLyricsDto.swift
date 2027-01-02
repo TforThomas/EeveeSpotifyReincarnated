@@ -237,6 +237,18 @@ struct KaraokeLyricsDto: Codable {
         return copy
     }
 
+    /// Returns a copy with all line translations and translation metadata removed.
+    func strippingTranslations() -> KaraokeLyricsDto {
+        var copy = self
+        for index in copy.lines.indices {
+            copy.lines[index].translation = nil
+        }
+        copy.translationLanguage = nil
+        copy.translationOrigin = nil
+        copy.translationProviderName = nil
+        return copy
+    }
+
     /// Counts for the debug log, so one device session shows which
     /// candidate carried what.
     var metadataSummary: String {

@@ -36,9 +36,30 @@ final class CascadeJobCenter {
             // F3.5: a prefetch job's arrivals reset that source's
             // prefetch backoff (§4.14 rule 5).
             if self.core.jobKind(trackId: trackId) == .prefetch {
-                for candidate in self.core.candidates(trackId: trackId, timelyOnly: false) {
+                let candidates = self.core.candidates(trackId: trackId, timelyOnly: false)
+                for candidate in candidates {
                     if let source = Self.lyricsSource(for: candidate.source) {
                         CascadePrefetchCenter.shared.noteSourceSucceeded(source)
+                    }
+                }
+                if let rank = CascadePrefetchCenter.shared.prefetchRank(for: trackId),
+                   !candidates.isEmpty,
+                   UserDefaults.bilingualLyricsOptions.effectiveDisplayMode != .originalOnly {
+                    let base = self.rememberedBase(for: trackId) ?? CascadeLyrics(trackId: trackId)
+                    var report = CascadeMerger.mergeWithReport(base: base, candidates: candidates)
+                    if report.lyrics.hasText {
+                        CascadeMerger.adoptTranslation(
+                            into: &report.lyrics,
+                            from: candidates,
+                            targetLanguage: UserDefaults.bilingualLyricsOptions.targetLanguage.resolvedCode
+                        )
+                        if let karaoke = report.lyrics.karaokeForChannelB() {
+                            BilingualLyricsCoordinator.shared.prefetchTranslationIfNeeded(
+                                trackId: trackId,
+                                lyrics: karaoke,
+                                queueRank: rank
+                            )
+                        }
                     }
                 }
             }

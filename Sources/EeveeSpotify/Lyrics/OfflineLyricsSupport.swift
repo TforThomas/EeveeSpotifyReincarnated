@@ -203,7 +203,11 @@ func publishSavedLyrics(trackId: String) {
 /// (upstream's rule for the header), and the custom view's lyrics.
 private func offlineEntry(_ dto: LyricsDto, used: LyricsSource, source: LyricsSource, options: LyricsOptions,
                           karaoke: KaraokeLyricsDto?) -> (lyrics: Lyrics, karaoke: Data?, romanized: Bool) {
+    let saveTranslations = UserDefaults.offlineLyricsTranslationEnabled
     var savedDTO = dto
+    if !saveTranslations {
+        savedDTO.translation = nil
+    }
     let romanize = options.romanization && dto.romanization == .canBeRomanized
     let japanese = romanize && LyricsRomanization.prefersJapaneseReadings(dto.lines.lazy.map(\.content))
     savedDTO.lines = dto.lines.map { line in
@@ -211,12 +215,17 @@ private func offlineEntry(_ dto: LyricsDto, used: LyricsSource, source: LyricsSo
         return LyricsLineDto(content: content, offsetMs: line.offsetMs.map { Int(Int32(clamping: $0)) })
     }
     if romanize { savedDTO.romanization = .romanized }
-    var lyrics = Lyrics.with { $0.data = savedDTO.toSpotifyLyricsData(source: used.description) }
+    var lyrics = Lyrics.with {
+        $0.data = savedDTO.toSpotifyLyricsData(source: used.description, includeTranslations: saveTranslations)
+    }
     if dto.lines.isEmpty { lyrics.data.lines = [] }
     // The custom view's lyrics are made as playback makes them: a provider's own (Spicy Lyrics), or
     // upstream's line-synced view of the provider's answer.
-    let viewLyrics = used == source && source.supportsCustomLyricsView
-        ? karaoke ?? KaraokeLyricsDto.lineSynced(from: dto, providerName: used.description) : nil
+    var viewLyrics = used == source && source.supportsCustomLyricsView
+        ? karaoke ?? KaraokeLyricsDto.lineSynced(from: savedDTO, providerName: used.description) : nil
+    if !saveTranslations {
+        viewLyrics = viewLyrics?.strippingTranslations()
+    }
     return (lyrics, viewLyrics.flatMap { try? JSONEncoder().encode($0) }, savedDTO.romanization == .romanized)
 }
 
@@ -413,7 +422,36 @@ func downloadProviderLyrics(trackId: String, metadata: (title: String, artist: S
         }
     }
     guard stillWanted() else { throw URLError(.cancelled) }
-    let (lyrics, savedKaraoke, romanized) = offlineEntry(dto, used: used, source: source, options: options, karaoke: karaoke)
+    var finalDto = dto
+    if UserDefaults.offlineLyricsTranslationEnabled,
+       UserDefaults.bilingualLyricsOptions.effectiveDisplayMode != .originalOnly {
+        let targetLang = UserDefaults.bilingualLyricsOptions.targetLanguage.resolvedCode
+        let alreadyMatchesTarget = finalDto.translation.map {
+            BilingualLanguageHelper.matchesTarget(candidateLanguage: $0.languageCode, targetCode: targetLang)
+        } ?? false
+        if !alreadyMatchesTarget {
+            let query = LyricsSearchQuery(title: title, primaryArtist: artist, spotifyTrackId: trackId, durationSeconds: durationSeconds, isrc: isrc)
+            if let enriched = BilingualLyricsCoordinator.shared.fetchTranslationSynchronouslyForOffline(
+                query: query,
+                primaryLines: finalDto.lines,
+                targetLanguage: targetLang,
+                excludingSource: used,
+                isCancelled: { !stillWanted() }
+            ) {
+                finalDto.translation = enriched.translation
+                if let existingKaraoke = karaoke {
+                    let mapped = enriched.translation.lines.map { $0.isEmpty ? nil : $0 }
+                    karaoke = existingKaraoke.applyingTranslations(
+                        mapped,
+                        languageCode: enriched.translation.languageCode,
+                        origin: .crossSource,
+                        providerName: enriched.providerName
+                    )
+                }
+            }
+        }
+    }
+    let (lyrics, savedKaraoke, romanized) = offlineEntry(finalDto, used: used, source: source, options: options, karaoke: karaoke)
     let data = try lyrics.serializedData()
     guard try store.save(trackId: trackId, source: source.rawValue, options: options, data: data, karaoke: savedKaraoke,
                          romanized: romanized, fallbackReason: fallbackReason, revision: revision) else { throw URLError(.cancelled) }
@@ -421,7 +459,7 @@ func downloadProviderLyrics(trackId: String, metadata: (title: String, artist: S
     outcomes.succeeded(trackId, source: source.rawValue)
     // A Genius fallback stands in until the selected provider is asked again tomorrow.
     if fallbackReason != "none" { outcomes.retryLater(trackId, source: source.rawValue) }
-    writeDebugLog("[Lyrics] download \(trackId): \(used.description), \(dto.lines.count) lines saved\(savedKaraoke == nil ? "" : " with the custom view's lyrics")")
+    writeDebugLog("[Lyrics] download \(trackId): \(used.description), \(finalDto.lines.count) lines saved\(savedKaraoke == nil ? "" : " with the custom view's lyrics")")
     // What Spotify's offline plugin gets, as the saved file shows it.
     return savedDisplayLyrics(lyrics) ?? lyrics
 }
@@ -430,8 +468,15 @@ func downloadProviderLyrics(trackId: String, metadata: (title: String, artist: S
 /// view's lyrics as bytes, and the header/provenance fields of a version 2 entry.
 private func cascadeOfflineLyrics(from merged: CascadeLyrics, options: LyricsOptions,
                                   incomplete: Bool) -> (lyrics: Lyrics, karaoke: Data?, romanized: Bool, provenance: [String: String]) {
-    let material = CascadeOfflineMaterial.make(from: merged, options: options, incomplete: incomplete)
-    var lyrics = Lyrics.with { $0.data = material.dto.toSpotifyLyricsData(source: merged.credits.first ?? "") }
+    let saveTranslations = UserDefaults.offlineLyricsTranslationEnabled
+    var material = CascadeOfflineMaterial.make(from: merged, options: options, incomplete: incomplete)
+    if !saveTranslations {
+        material.dto.translation = nil
+        material.karaoke = material.karaoke?.strippingTranslations()
+    }
+    var lyrics = Lyrics.with {
+        $0.data = material.dto.toSpotifyLyricsData(source: merged.credits.first ?? "", includeTranslations: saveTranslations)
+    }
     // As in offlineEntry, an instrumental is saved without lines:
     // savedDisplayLyrics adds the prompts when shown.
     if material.dto.lines.isEmpty { lyrics.data.lines = [] }
@@ -510,14 +555,43 @@ private func downloadCascadeLyrics(trackId: String, officialLyrics: Lyrics?, opt
         throw outcome.failures.first?.error ?? LyricsError.noSuchSong
     }
     guard wanted() else { throw URLError(.cancelled) }
+    var merged = outcome.merged
+    if UserDefaults.offlineLyricsTranslationEnabled,
+       UserDefaults.bilingualLyricsOptions.effectiveDisplayMode != .originalOnly {
+        let targetLang = UserDefaults.bilingualLyricsOptions.targetLanguage.resolvedCode
+        CascadeMerger.adoptTranslation(
+            into: &merged,
+            from: outcome.candidates,
+            targetLanguage: targetLang
+        )
+        let alreadyMatchesTarget = merged.translation.map {
+            BilingualLanguageHelper.matchesTarget(candidateLanguage: $0.languageCode, targetCode: targetLang)
+        } ?? false
+        if !alreadyMatchesTarget {
+            let primaryLines = merged.lines.map { LyricsLineDto(content: $0.content, offsetMs: $0.offsetMs) }
+            if let enriched = BilingualLyricsCoordinator.shared.fetchTranslationSynchronouslyForOffline(
+                query: makeQuery(),
+                primaryLines: primaryLines,
+                targetLanguage: targetLang,
+                excludingSource: nil,
+                isCancelled: { !wanted() }
+            ) {
+                merged.translation = enriched.translation
+                if !merged.credits.contains(enriched.providerName) {
+                    merged.credits.append(enriched.providerName)
+                }
+                CascadeMerger.adoptTranslation(into: &merged, from: [], targetLanguage: targetLang)
+            }
+        }
+    }
     let (lyrics, savedKaraoke, romanized, provenance) = cascadeOfflineLyrics(
-        from: outcome.merged, options: options, incomplete: outcome.incomplete)
+        from: merged, options: options, incomplete: outcome.incomplete)
     let data = try lyrics.serializedData()
     guard try store.saveCascade(trackId: trackId, isrc: makeQuery().isrc, options: options, data: data, karaoke: savedKaraoke,
                                 romanized: romanized, cascadeFingerprint: fingerprint,
                                 provenance: provenance, revision: revision) else { throw URLError(.cancelled) }
     LyricsNotFoundStore.shared.succeeded(trackId, source: selectedSource.rawValue)
-    writeDebugLog("[Lyrics] download \(trackId): cascade result saved (\(outcome.merged.lines.count) lines, provenance \(provenance))")
+    writeDebugLog("[Lyrics] download \(trackId): cascade result saved (\(merged.lines.count) lines, provenance \(provenance))")
     // What Spotify's offline plugin gets, as the saved file shows it.
     return savedDisplayLyrics(lyrics) ?? lyrics
 }

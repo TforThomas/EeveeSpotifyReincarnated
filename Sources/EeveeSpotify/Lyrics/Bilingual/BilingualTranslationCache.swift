@@ -30,14 +30,56 @@ final class BilingualTranslationCache {
     /// In-memory negative cache for definitive misses (never persisted long-term, never set for transient errors).
     private var negativeCache: [String: Date] = [:]
     private let now: () -> Date
+    private var maxDiskEntriesProvider: () -> Int
+
+    /// Default cache directory inside `Library/Caches` so Spotify's storage meter, Clear Cache,
+    /// Eevee's Reset Caches, and iOS cache eviction all account for bilingual translation files.
+    static var defaultCacheDirectory: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("EeveeSpotify/BilingualCache", isDirectory: true)
+    }
 
     init(
-        directory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("EeveeSpotify/BilingualCache", isDirectory: true),
-        now: @escaping () -> Date = Date.init
+        directory: URL = BilingualTranslationCache.defaultCacheDirectory,
+        now: @escaping () -> Date = Date.init,
+        maxDiskEntriesProvider: @escaping () -> Int = { BilingualTranslationCache.maxDiskEntries }
     ) {
         self.directory = directory
         self.now = now
+        self.maxDiskEntriesProvider = maxDiskEntriesProvider
+        if directory == Self.defaultCacheDirectory {
+            Self.migrateLegacyDirectoryIfNeeded(to: directory)
+        }
+    }
+
+    /// Configures a dynamic provider for the maximum number of cached entries retained on disk.
+    func configureMaxDiskEntriesProvider(_ provider: @escaping () -> Int) {
+        lock.lock()
+        maxDiskEntriesProvider = provider
+        lock.unlock()
+        pruneToCurrentLimit()
+    }
+
+    private func currentMaxDiskEntries() -> Int {
+        lock.lock()
+        let provider = maxDiskEntriesProvider
+        lock.unlock()
+        return max(0, provider())
+    }
+
+    private static func migrateLegacyDirectoryIfNeeded(to target: URL) {
+        let fm = FileManager.default
+        let legacy = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("EeveeSpotify/BilingualCache", isDirectory: true)
+        guard legacy != target, fm.fileExists(atPath: legacy.path) else { return }
+        if !fm.fileExists(atPath: target.path) {
+            try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? fm.moveItem(at: legacy, to: target)) == nil {
+                try? fm.removeItem(at: legacy)
+            }
+        } else {
+            try? fm.removeItem(at: legacy)
+        }
     }
 
     static func cacheKey(contentHash: String, targetLanguage: String) -> String {
@@ -63,6 +105,8 @@ final class BilingualTranslationCache {
             }
         }
         lock.unlock()
+
+        guard currentMaxDiskEntries() > 0 else { return nil }
 
         let fileURL = directory.appendingPathComponent("\(key).json", isDirectory: false)
         guard let data = try? Data(contentsOf: fileURL),
@@ -114,12 +158,18 @@ final class BilingualTranslationCache {
         storeMemoryLocked(entry, key: key)
         lock.unlock()
 
+        let limit = currentMaxDiskEntries()
+        guard limit > 0 else {
+            pruneToCurrentLimit()
+            return
+        }
+
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(entry)
             let fileURL = directory.appendingPathComponent("\(key).json", isDirectory: false)
             try data.write(to: fileURL, options: .atomic)
-            pruneDiskIfNeeded()
+            pruneDiskIfNeeded(maxEntries: limit)
         } catch {
             // Disk cache failure is non-fatal; memory cache still holds the entry.
         }
@@ -162,6 +212,28 @@ final class BilingualTranslationCache {
         return items.filter { $0.hasSuffix(".json") }.count
     }
 
+    func cachedDiskBytes() -> Int {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: .skipsHiddenFiles
+        ) else { return 0 }
+        return urls.reduce(0) { sum, url in
+            guard url.pathExtension == "json" else { return sum }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return sum + size
+        }
+    }
+
+    func pruneToCurrentLimit() {
+        let limit = currentMaxDiskEntries()
+        if limit <= 0 {
+            try? FileManager.default.removeItem(at: directory)
+            return
+        }
+        pruneDiskIfNeeded(maxEntries: limit)
+    }
+
     // MARK: - Private helpers
 
     private func touchMemoryLocked(_ key: String) {
@@ -178,7 +250,7 @@ final class BilingualTranslationCache {
         }
     }
 
-    private func pruneDiskIfNeeded() {
+    private func pruneDiskIfNeeded(maxEntries: Int) {
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey],
@@ -186,14 +258,14 @@ final class BilingualTranslationCache {
         ) else { return }
 
         let jsonFiles = urls.filter { $0.pathExtension == "json" }
-        guard jsonFiles.count > Self.maxDiskEntries else { return }
+        guard jsonFiles.count > maxEntries else { return }
 
         let sorted = jsonFiles.sorted { lhs, rhs in
             let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return lDate < rDate
         }
-        let excess = jsonFiles.count - Self.maxDiskEntries
+        let excess = jsonFiles.count - maxEntries
         for file in sorted.prefix(excess) {
             try? FileManager.default.removeItem(at: file)
         }

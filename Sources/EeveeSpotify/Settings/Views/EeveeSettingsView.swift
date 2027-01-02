@@ -478,6 +478,7 @@ struct EeveeSettingsView: View {
                 ForEach(Self.groups) { group in
                     SettingsGroupSection(group: group) { entry in
                         if entry.key == Self.pixieDownloadsKey, let page = EeveePixieMakeDownloadsController() {
+                            OfflineLyricsTranslationDownloadsInjector.attach(to: page)
                             navigationController.pushViewController(page, animated: true)
                             return
                         }
@@ -490,6 +491,7 @@ struct EeveeSettingsView: View {
                         let entry = Self.groups.flatMap { $0.entries }.first { $0.key == sectionKey }
                         Button {
                             if sectionKey == Self.pixieDownloadsKey, let page = EeveePixieMakeDownloadsController() {
+                                OfflineLyricsTranslationDownloadsInjector.attach(to: page)
                                 navigationController.pushViewController(page, animated: true)
                                 return
                             }

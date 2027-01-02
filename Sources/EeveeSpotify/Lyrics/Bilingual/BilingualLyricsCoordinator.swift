@@ -150,15 +150,21 @@ final class BilingualLyricsCoordinator {
     private var statusClearWorkItem: DispatchWorkItem?
     private var statusTrackId: String?
 
+    private var prefetchInFlightKeys = Set<String>()
     private let circuitBreaker = BilingualProviderCircuitBreaker(failureThreshold: 3, cooldown: 60)
     private let workQueue = DispatchQueue(label: "com.eevee.bilingual.coordinator", qos: .userInitiated, attributes: .concurrent)
+    private let prefetchQueue = DispatchQueue(label: "com.eevee.bilingual.prefetch", qos: .utility, attributes: .concurrent)
 
     /// Per-cross-source lookup budget (seconds, §6).
     private static let crossSourceBudgetSeconds: TimeInterval = 5.0
     /// Bounded concurrency for cross-source translation providers (§6).
     private static let maxCrossSourceConcurrency = 3
 
-    private init() {}
+    private init() {
+        BilingualTranslationCache.shared.configureMaxDiskEntriesProvider {
+            UserDefaults.bilingualLyricsOptions.cacheLimit.rawValue
+        }
+    }
 
     // MARK: - Live UI State & Status Reporting
 
@@ -616,9 +622,11 @@ final class BilingualLyricsCoordinator {
         lock.lock()
         generation &+= 1
         inFlightKeys.removeAll()
+        prefetchInFlightKeys.removeAll()
         skippedApplePairs.removeAll()
         lock.unlock()
         appleTranslationBridge.clear()
+        BilingualTranslationCache.shared.pruneToCurrentLimit()
         syncStateFromUserDefaults()
         KaraokeLyricsStore.shared.notify()
     }
@@ -850,6 +858,184 @@ final class BilingualLyricsCoordinator {
         }
     }
 
+    // MARK: - Silent background translation prefetch & offline download enrichment
+
+    private func effectivePrefetchLimit(options: BilingualLyricsOptions) -> Int {
+        switch options.prefetchCount {
+        case .followLyrics:
+            let cascade = UserDefaults.lyricsCascade
+            if cascade.enabled {
+                return CascadePrefetchPlanner.windowSize(for: cascade.prefetchPreset)
+            }
+            return 2
+        default:
+            return max(0, options.prefetchCount.rawValue)
+        }
+    }
+
+    /// Silently pre-warms `BilingualTranslationCache` for an upcoming track in the playback queue.
+    /// Never emits UI status banners and never invokes foreground Apple Translate.
+    func prefetchTranslationIfNeeded(
+        trackId: String,
+        lyrics: KaraokeLyricsDto,
+        queueRank: Int,
+        sourceHint: LyricsSource? = nil
+    ) {
+        let options = UserDefaults.bilingualLyricsOptions
+        guard options.effectiveDisplayMode != .originalOnly,
+              options.cacheLimit != .off,
+              !trackId.isEmpty,
+              !lyrics.lines.isEmpty else {
+            return
+        }
+
+        let maxPrefetch = effectivePrefetchLimit(options: options)
+        guard queueRank >= 1, queueRank <= maxPrefetch else { return }
+
+        let targetLang = options.targetLanguage.resolvedCode
+        let nonBgLines = lyrics.lines.filter { !$0.isBackground }
+        let originalTexts = nonBgLines.map(\.plainText)
+        guard !originalTexts.isEmpty else { return }
+
+        let contentHash = BilingualLanguageHelper.lyricsContentHash(originalTexts)
+
+        // If the prefetched lyrics already contain a matching target-language translation, warm the cache directly.
+        if lyrics.hasTranslations,
+           let existingLang = lyrics.translationLanguage,
+           BilingualLanguageHelper.matchesTarget(candidateLanguage: existingLang, targetCode: targetLang) {
+            let existingLines = nonBgLines.map(\.translation)
+            let credit = lyrics.translationProviderName ?? lyrics.providerName ?? "Provider"
+            BilingualTranslationCache.shared.save(
+                contentHash: contentHash,
+                targetLanguage: targetLang,
+                origin: lyrics.translationOrigin ?? .provider,
+                providerName: credit,
+                lines: existingLines
+            )
+            return
+        }
+
+        guard BilingualLanguageHelper.needsTranslation(lines: originalTexts, targetCode: targetLang) else {
+            return
+        }
+
+        if BilingualTranslationCache.shared.lookup(contentHash: contentHash, targetLanguage: targetLang) != nil {
+            return
+        }
+        if BilingualTranslationCache.shared.isRecentlyMissed(contentHash: contentHash, targetLanguage: targetLang) {
+            return
+        }
+
+        let preferred = options.preferredTranslationSource
+        guard preferred != .appleTranslate else { return }
+        guard options.crossSourceLookup || preferred != .auto else { return }
+
+        let key = "\(trackId)|\(contentHash)|\(targetLang)"
+        lock.lock()
+        let inserted = prefetchInFlightKeys.insert(key).inserted
+        lock.unlock()
+        guard inserted else { return }
+
+        let primaryTimed = nonBgLines.map { BilingualAlignment.TimedLine(text: $0.plainText, startMs: $0.startMs) }
+
+        prefetchQueue.async { [weak self] in
+            guard let self else { return }
+            defer {
+                self.lock.lock()
+                self.prefetchInFlightKeys.remove(key)
+                self.lock.unlock()
+            }
+
+            // Skip if the track already became the playing track or dropped out of the prefetch window.
+            if KaraokePlaybackTracker.shared.currentTrackId() == trackId { return }
+            if let currentRank = CascadePrefetchCenter.shared.prefetchRank(for: trackId),
+               currentRank > self.effectivePrefetchLimit(options: UserDefaults.bilingualLyricsOptions) {
+                return
+            }
+
+            let resolved = resolveLyricsSearchQuery(trackId: trackId)
+            if let hit = self.fetchCrossSourceTranslationForQuery(
+                trackId: trackId,
+                query: resolved.query,
+                primaryTimed: primaryTimed,
+                primaryTexts: originalTexts,
+                targetLanguage: targetLang,
+                excludingSource: sourceHint,
+                preferredSource: Self.lyricsSource(for: preferred),
+                isCancelled: { KaraokePlaybackTracker.shared.currentTrackId() == trackId }
+            ) {
+                BilingualTranslationCache.shared.save(
+                    contentHash: contentHash,
+                    targetLanguage: hit.languageCode,
+                    origin: .crossSource,
+                    providerName: hit.providerName,
+                    lines: hit.lines
+                )
+                writeDebugLog("[Bilingual] prefetch warmed \(trackId) (rank \(queueRank)) from \(hit.providerName)")
+            }
+        }
+    }
+
+    /// Synchronously resolves a verified target-language translation for an offline song download
+    /// (checking local cache first, then cross-source human providers). Never mutates live UI state.
+    func fetchTranslationSynchronouslyForOffline(
+        query: LyricsSearchQuery,
+        primaryLines: [LyricsLineDto],
+        targetLanguage: String,
+        excludingSource: LyricsSource?,
+        isCancelled: @escaping () -> Bool = { false }
+    ) -> (translation: LyricsTranslationDto, providerName: String)? {
+        let options = UserDefaults.bilingualLyricsOptions
+        guard options.effectiveDisplayMode != .originalOnly else { return nil }
+        let primaryTexts = primaryLines.map(\.content)
+        guard !primaryTexts.isEmpty,
+              BilingualLanguageHelper.needsTranslation(lines: primaryTexts, targetCode: targetLanguage) else {
+            return nil
+        }
+
+        let contentHash = BilingualLanguageHelper.lyricsContentHash(primaryTexts)
+        if let cached = BilingualTranslationCache.shared.lookup(contentHash: contentHash, targetLanguage: targetLanguage),
+           cached.lines.count == primaryLines.count {
+            let dto = LyricsTranslationDto(
+                languageCode: cached.targetLanguage,
+                lines: cached.lines.map { $0 ?? "" }
+            )
+            return (dto, cached.providerName)
+        }
+
+        let preferred = options.preferredTranslationSource
+        guard preferred != .appleTranslate else { return nil }
+        guard options.crossSourceLookup || preferred != .auto else { return nil }
+        guard !isCancelled() else { return nil }
+
+        let primaryTimed = primaryLines.map { BilingualAlignment.TimedLine(text: $0.content, startMs: $0.offsetMs) }
+        guard let hit = fetchCrossSourceTranslationForQuery(
+            trackId: query.spotifyTrackId,
+            query: query,
+            primaryTimed: primaryTimed,
+            primaryTexts: primaryTexts,
+            targetLanguage: targetLanguage,
+            excludingSource: excludingSource,
+            preferredSource: Self.lyricsSource(for: preferred),
+            isCancelled: isCancelled
+        ) else {
+            return nil
+        }
+
+        BilingualTranslationCache.shared.save(
+            contentHash: contentHash,
+            targetLanguage: hit.languageCode,
+            origin: .crossSource,
+            providerName: hit.providerName,
+            lines: hit.lines
+        )
+        let dto = LyricsTranslationDto(
+            languageCode: hit.languageCode,
+            lines: hit.lines.map { $0 ?? "" }
+        )
+        return (dto, hit.providerName)
+    }
+
     // MARK: - Cross-source translation lookup
 
     private struct CrossSourceHit {
@@ -868,8 +1054,31 @@ final class BilingualLyricsCoordinator {
         preferredSource: LyricsSource?
     ) -> CrossSourceHit? {
         let resolved = resolveLyricsSearchQuery(trackId: trackId)
-        let query = resolved.query
+        return fetchCrossSourceTranslationForQuery(
+            trackId: trackId,
+            query: resolved.query,
+            primaryTimed: primaryTimed,
+            primaryTexts: primaryTexts,
+            targetLanguage: targetLanguage,
+            excludingSource: excludingSource,
+            preferredSource: preferredSource,
+            isCancelled: { [weak self] in
+                guard let self else { return true }
+                return !self.isGenerationCurrent(gen, trackId: trackId)
+            }
+        )
+    }
 
+    private func fetchCrossSourceTranslationForQuery(
+        trackId: String,
+        query: LyricsSearchQuery,
+        primaryTimed: [BilingualAlignment.TimedLine],
+        primaryTexts: [String],
+        targetLanguage: String,
+        excludingSource: LyricsSource?,
+        preferredSource: LyricsSource?,
+        isCancelled: @escaping () -> Bool
+    ) -> CrossSourceHit? {
         // Translation-capable providers ordered by coverage & speed for bilingual lyrics.
         var providers: [LyricsSource] = []
         let targetIsChinese = BilingualLanguageHelper.canonicalCode(targetLanguage).hasPrefix("zh")
@@ -911,7 +1120,7 @@ final class BilingualLyricsCoordinator {
                     resultLock.unlock()
                     if allDone { doneSemaphore.signal() }
                 }
-                guard let self, self.isGenerationCurrent(gen, trackId: trackId) else { return }
+                guard let self, !isCancelled() else { return }
 
                 resultLock.lock()
                 let alreadyWon = winner != nil
@@ -986,7 +1195,7 @@ final class BilingualLyricsCoordinator {
         let hadTransient = anyTransientError
         resultLock.unlock()
 
-        if finalWinner == nil && !hadTransient {
+        if finalWinner == nil && !hadTransient && !isCancelled() {
             let contentHash = BilingualLanguageHelper.lyricsContentHash(primaryTexts)
             BilingualTranslationCache.shared.recordDefinitiveMiss(
                 contentHash: contentHash,

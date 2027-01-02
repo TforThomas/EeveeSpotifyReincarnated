@@ -91,16 +91,34 @@ extension EeveeLyricsSettingsView {
                     isOn: $bilingualOptions.showSourceAttribution
                 )
 
+                Picker("bilingual_cache_limit".localized, selection: $bilingualOptions.cacheLimit) {
+                    ForEach(BilingualCacheLimit.allCases, id: \.self) { limit in
+                        Text(limit.displayName).tag(limit)
+                    }
+                }
+
+                Picker("bilingual_prefetch_count_title".localized, selection: $bilingualOptions.prefetchCount) {
+                    ForEach(BilingualPrefetchCount.allCases, id: \.self) { count in
+                        Text(count.displayName).tag(count)
+                    }
+                }
+
+                Toggle(
+                    "bilingual_offline_download_translations".localized,
+                    isOn: $offlineLyricsTranslationEnabled
+                )
+
                 Button {
                     BilingualTranslationCache.shared.clearAll()
                     BilingualLyricsCoordinator.shared.invalidateForSettingsChange()
                     bilingualCacheCount = 0
+                    bilingualCacheBytes = 0
                 } label: {
                     HStack {
                         Text("bilingual_clear_cache".localized)
                             .foregroundColor(.red)
                         Spacer()
-                        Text("\(bilingualCacheCount)")
+                        Text(formattedBilingualCacheSummary)
                             .foregroundColor(.gray)
                     }
                 }
@@ -110,5 +128,12 @@ extension EeveeLyricsSettingsView {
         } footer: {
             Text("bilingual_section_footer".localized)
         }
+    }
+
+    private var formattedBilingualCacheSummary: String {
+        let countText = String(format: "bilingual_cache_count_format".localized, bilingualCacheCount)
+        guard bilingualCacheBytes > 0 else { return countText }
+        let sizeText = ByteCountFormatter.string(fromByteCount: Int64(bilingualCacheBytes), countStyle: .file)
+        return "\(countText) · \(sizeText)"
     }
 }

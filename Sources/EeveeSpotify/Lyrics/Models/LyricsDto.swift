@@ -7,7 +7,7 @@ struct LyricsDto {
     var translation: LyricsTranslationDto?
     var providerCredit: String? = nil
     
-    func toSpotifyLyricsData(source: String) -> LyricsData {
+    func toSpotifyLyricsData(source: String, includeTranslations: Bool = true) -> LyricsData {
         var lyricsData = LyricsData.with {
             $0.timeSynchronized = timeSynced
             $0.restriction = .unrestricted
@@ -40,25 +40,27 @@ struct LyricsDto {
             }
             let sortedOriginalTexts = indexed.map { $0.element.content }
 
-            let effectiveMode = bilingual.effectiveDisplayMode
-            let translationActive = effectiveMode != .originalOnly
+            let effectiveMode = includeTranslations ? bilingual.effectiveDisplayMode : .originalOnly
+            let translationActive = includeTranslations && effectiveMode != .originalOnly
 
             // Resolve effective translation: prefer provider translation matching target language,
             // then local translation cache, then provider translation in any other non-original language.
             var effectiveTranslation: LyricsTranslationDto? = nil
-            if let nativeTr = translation, nativeTr.lines.count == lines.count {
-                let reordered = indexed.map { nativeTr.lines[$0.offset] }
-                if translationActive && BilingualLanguageHelper.matchesTarget(candidateLanguage: nativeTr.languageCode, targetCode: targetLang) {
-                    effectiveTranslation = LyricsTranslationDto(languageCode: nativeTr.languageCode, lines: reordered)
+            if includeTranslations {
+                if let nativeTr = translation, nativeTr.lines.count == lines.count {
+                    let reordered = indexed.map { nativeTr.lines[$0.offset] }
+                    if translationActive && BilingualLanguageHelper.matchesTarget(candidateLanguage: nativeTr.languageCode, targetCode: targetLang) {
+                        effectiveTranslation = LyricsTranslationDto(languageCode: nativeTr.languageCode, lines: reordered)
+                    } else if translationActive,
+                              let cached = BilingualLyricsCoordinator.shared.cachedTranslation(for: sortedOriginalTexts, targetLanguage: targetLang) {
+                        effectiveTranslation = cached
+                    } else {
+                        effectiveTranslation = LyricsTranslationDto(languageCode: nativeTr.languageCode, lines: reordered)
+                    }
                 } else if translationActive,
                           let cached = BilingualLyricsCoordinator.shared.cachedTranslation(for: sortedOriginalTexts, targetLanguage: targetLang) {
                     effectiveTranslation = cached
-                } else {
-                    effectiveTranslation = LyricsTranslationDto(languageCode: nativeTr.languageCode, lines: reordered)
                 }
-            } else if translationActive,
-                      let cached = BilingualLyricsCoordinator.shared.cachedTranslation(for: sortedOriginalTexts, targetLanguage: targetLang) {
-                effectiveTranslation = cached
             }
 
             let formatNativeDual = translationActive
@@ -107,7 +109,8 @@ struct LyricsDto {
                 }
             }
 
-            if let effectiveTranslation,
+            if includeTranslations,
+               let effectiveTranslation,
                !translationActive || bilingual.nativeDisplayMode != .off {
                 lyricsData.translation = LyricsTranslation.with {
                     $0.languageCode = effectiveTranslation.languageCode

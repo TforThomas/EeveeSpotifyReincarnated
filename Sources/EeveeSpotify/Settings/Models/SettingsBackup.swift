@@ -8,7 +8,7 @@ struct SettingsBackup {
         "darkPopUps", "debugLoggingEnabled", "trueShuffleEnabled", "overwriteConfiguration",
         "iconNamePrettify", "cleanShareLinks", "localPlaylistDownloadEnabled", "eeveeRoundedArtwork",
         "eeveeAmoled", "eeveeBlockRatingPrompts", "eeveeBlockTelemetry", "eeveeHideJam",
-        "PixieOfflineLyricsEnabled", "PixieShareAsFile", "hasShownCommonIssuesTip"
+        "PixieOfflineLyricsEnabled", "PixieOfflineLyricsTranslationEnabled", "PixieShareAsFile", "hasShownCommonIssuesTip"
     ]
     private let integers = ["patchType", "lyricsSource", "eeveeAccent", "eeveeAppearanceMode"]
     private let strings = ["spicyLyricsApiKey", "PixieExportFormat", "EeveeSelectedAppIconName"]

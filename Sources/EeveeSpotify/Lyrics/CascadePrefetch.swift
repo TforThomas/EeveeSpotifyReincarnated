@@ -19,6 +19,7 @@ final class CascadePrefetchCenter {
     /// arbitrary queues: at distances ≥ 2 the design takes text + line sync only.
     private let suppressionLock = NSLock()
     private var wordSyncSuppressedTracks: Set<String> = []
+    private var upcomingRanks: [String: Int] = [:]
     private var activeObserver: NSObjectProtocol?
 
     private init() {
@@ -36,6 +37,7 @@ final class CascadePrefetchCenter {
         queue.async {
             self.syncConfiguration()
             self.planner.notePlayingTrack(trackId, at: Date())
+            self.publishUpcomingRanks()
             self.pump()
         }
     }
@@ -46,6 +48,7 @@ final class CascadePrefetchCenter {
         queue.async {
             self.syncConfiguration()
             self.planner.noteSignal(trackId, at: Date())
+            self.publishUpcomingRanks()
             self.pump()
         }
     }
@@ -85,10 +88,11 @@ final class CascadePrefetchCenter {
         }
         suppressionLock.lock()
         wordSyncSuppressedTracks = []
+        upcomingRanks = [:]
         suppressionLock.unlock()
     }
 
-    // MARK: - Word-sync suppression (fetcher side)
+    // MARK: - Word-sync suppression & queue rank (fetcher side)
 
     func setWordSyncSuppressed(_ suppressed: Bool, forTrack trackId: String) {
         suppressionLock.lock()
@@ -106,6 +110,23 @@ final class CascadePrefetchCenter {
         return !wordSyncSuppressedTracks.contains(trackId)
     }
 
+    /// 1-based distance ahead of the currently playing track in the prefetch queue, or nil if not upcoming.
+    func prefetchRank(for trackId: String) -> Int? {
+        suppressionLock.lock()
+        defer { suppressionLock.unlock() }
+        return upcomingRanks[trackId]
+    }
+
+    private func publishUpcomingRanks() {
+        var map: [String: Int] = [:]
+        for (idx, id) in planner.upcoming.enumerated() {
+            map[id] = idx + 1
+        }
+        suppressionLock.lock()
+        upcomingRanks = map
+        suppressionLock.unlock()
+    }
+
     // MARK: - Internals (queue only)
 
     private func syncConfiguration() {
@@ -119,6 +140,7 @@ final class CascadePrefetchCenter {
 
     private func pump() {
         syncConfiguration()
+        publishUpcomingRanks()
         // §4.14 rule 6: no prefetch while the app is in the background. Cancellations are still honoured;
         // starts wait for the next event or for the app becoming active.
         guard UIApplication.shared.applicationState == .active else {

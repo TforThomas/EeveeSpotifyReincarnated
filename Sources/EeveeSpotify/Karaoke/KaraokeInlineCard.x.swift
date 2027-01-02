@@ -33,6 +33,7 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
     private var savedColors: [SavedColor] = []
     private var tap: UITapGestureRecognizer?
     private var expandOverlayButton: UIButton?
+    private var translateOverlayButton: UIButton?
     private var refreshTimer: Timer?
     private weak var container: UIView?
 
@@ -75,7 +76,7 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
             lastLoggedFrame = target
             writeDebugLog("[Karaoke][Mini] card=\(card.bounds.size) content=\(content) mini=\(target)")
         }
-        syncExpandButtonOverlay(active: !isHidden, in: card)
+        syncHeaderButtonOverlays(active: !isHidden, in: card)
     }
 
     override func didMoveToWindow() {
@@ -108,6 +109,8 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
         updateBackdrop(false)
         expandOverlayButton?.removeFromSuperview()
         expandOverlayButton = nil
+        translateOverlayButton?.removeFromSuperview()
+        translateOverlayButton = nil
         if let tap { tap.view?.removeGestureRecognizer(tap) }
         tap = nil
         removeFromSuperview()
@@ -132,10 +135,12 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
             hostingView = nil
         }
         if let card = cardView {
-            syncExpandButtonOverlay(active: active, in: card)
+            syncHeaderButtonOverlays(active: active, in: card)
         } else {
             expandOverlayButton?.removeFromSuperview()
             expandOverlayButton = nil
+            translateOverlayButton?.removeFromSuperview()
+            translateOverlayButton = nil
         }
         updateBackdrop(active)
         guard let container else { return }
@@ -149,66 +154,116 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
         if active, let overlay = expandOverlayButton, overlay.superview === superview {
             superview?.bringSubviewToFront(overlay)
         }
+        if active, let overlay = translateOverlayButton, overlay.superview === superview {
+            superview?.bringSubviewToFront(overlay)
+        }
     }
 
-    /// Places a transparent button directly over the lyrics card's top-right fullscreen expand button so
-    /// tapping the expand icon opens Eevee's custom lyrics view instead of Spotify's native screen,
-    /// while leaving the Share button to its left untouched.
-    private func syncExpandButtonOverlay(active: Bool, in card: UIView) {
+    /// Places transparent buttons directly over the lyrics card's top-right header controls:
+    /// - Rightmost expand (`⤢`) button -> opens Eevee's custom `KaraokeLyricsView`.
+    /// - Translate (`文A`) button -> opens `BilingualControlSheetView` (translation & source controls).
+    /// - Share (`↑`) button in between -> left untouched for Spotify's native share flow.
+    private func syncHeaderButtonOverlays(active: Bool, in card: UIView) {
         guard active else {
             expandOverlayButton?.isHidden = true
+            translateOverlayButton?.isHidden = true
             return
         }
-        guard let expandControl = findHeaderExpandControl(in: card) else {
-            expandOverlayButton?.isHidden = true
-            return
-        }
-        let targetFrame = expandControl.convert(expandControl.bounds, to: card)
-        guard targetFrame.width > 10, targetFrame.height > 10 else { return }
 
+        let headerButtons = findHeaderButtons(in: card)
+
+        // 1. Rightmost button = Expand / Fullscreen (`⤢`)
+        if let expand = headerButtons.last, expand.frame.maxX >= card.bounds.width - 56 {
+            let btn = ensureOverlayButton(&expandOverlayButton, action: #selector(openFullView), in: card)
+            if btn.frame != expand.frame { btn.frame = expand.frame }
+            btn.isHidden = false
+            card.bringSubviewToFront(btn)
+        } else {
+            expandOverlayButton?.isHidden = true
+        }
+
+        // 2. Translate button (`文A`): match by accessibility metadata first, else leftmost of the 3-button
+        //    top-right cluster (`[Translate] [Share] [Expand]`). Never hijack Share when only 2 buttons exist.
+        let nonExpand = headerButtons.dropLast()
+        let translateCandidate: (view: UIView, frame: CGRect)? = nonExpand.first(where: { item in
+            let meta = ((item.view.accessibilityIdentifier ?? "") + " " + (item.view.accessibilityLabel ?? "")).lowercased()
+            guard !meta.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+            let isShare = meta.contains("share") || meta.contains("分享")
+            let isTranslate = meta.contains("translat") || meta.contains("翻译") || meta.contains("翻譯") || meta.contains("language")
+            return isTranslate && !isShare
+        }) ?? {
+            guard headerButtons.count >= 3 else { return nil }
+            let thirdFromRight = headerButtons[headerButtons.count - 3]
+            return thirdFromRight.frame.minX > card.bounds.width * 0.40 ? thirdFromRight : nil
+        }()
+
+        if let translate = translateCandidate {
+            let btn = ensureOverlayButton(&translateOverlayButton, action: #selector(openTranslationSheet), in: card)
+            if btn.frame != translate.frame { btn.frame = translate.frame }
+            btn.isHidden = false
+            card.bringSubviewToFront(btn)
+        } else {
+            translateOverlayButton?.isHidden = true
+        }
+    }
+
+    private func ensureOverlayButton(_ slot: inout UIButton?, action: Selector, in card: UIView) -> UIButton {
         let overlay: UIButton
-        if let existing = expandOverlayButton {
+        if let existing = slot {
             overlay = existing
         } else {
             let btn = UIButton(type: .custom)
             btn.backgroundColor = .clear
-            btn.addTarget(self, action: #selector(openFullView), for: .touchUpInside)
-            expandOverlayButton = btn
+            btn.addTarget(self, action: action, for: .touchUpInside)
+            slot = btn
             overlay = btn
         }
         if overlay.superview !== card {
             card.addSubview(overlay)
         }
-        if overlay.frame != targetFrame {
-            overlay.frame = targetFrame
-        }
-        overlay.isHidden = false
-        card.bringSubviewToFront(overlay)
+        return overlay
     }
 
-    private func findHeaderExpandControl(in card: UIView) -> UIControl? {
-        var controls: [(control: UIControl, frame: CGRect)] = []
+    /// Collects circular top-right header buttons inside `card`, supporting both `UIControl` subclasses
+    /// and Spotify Encore's custom `UIView` button wrappers, deduplicated and ordered left-to-right.
+    private func findHeaderButtons(in card: UIView) -> [(view: UIView, frame: CGRect)] {
+        var rawControls: [(view: UIView, frame: CGRect)] = []
+        var fallbackViews: [(view: UIView, frame: CGRect)] = []
         var queue: [UIView] = [card]
         var idx = 0
         while idx < queue.count {
             let view = queue[idx]
             idx += 1
-            if view === self || view === expandOverlayButton || view.isHidden || view.alpha < 0.05 {
+            if view === self || view === expandOverlayButton || view === translateOverlayButton || view.isHidden || view.alpha < 0.05 {
                 continue
             }
-            if let control = view as? UIControl {
-                let rect = control.convert(control.bounds, to: card)
-                if rect.minY < 64, rect.width <= 60, rect.height <= 60, rect.width >= 16, rect.height >= 16 {
-                    controls.append((control, rect))
+            let rect = view.convert(view.bounds, to: card)
+            if rect.minY < 64, rect.width <= 60, rect.height <= 60, rect.width >= 20, rect.height >= 20 {
+                if view is UIControl {
+                    rawControls.append((view, rect))
+                } else if view.isUserInteractionEnabled,
+                          !(view.gestureRecognizers?.isEmpty ?? true),
+                          abs(rect.width - rect.height) <= 10,
+                          rect.minX > card.bounds.width * 0.40 {
+                    fallbackViews.append((view, rect))
                 }
             }
             queue.append(contentsOf: view.subviews)
         }
-        guard let rightmost = controls.max(by: { $0.frame.maxX < $1.frame.maxX }),
-              rightmost.frame.maxX >= card.bounds.width - 56 else {
-            return nil
+
+        let combined = (rawControls + fallbackViews).sorted { $0.frame.minX < $1.frame.minX }
+        var deduped: [(view: UIView, frame: CGRect)] = []
+        for item in combined {
+            if let existingIdx = deduped.firstIndex(where: { abs($0.frame.midX - item.frame.midX) < 14 && abs($0.frame.midY - item.frame.midY) < 14 }) {
+                // Prefer actual UIControl over wrapper view when overlapping.
+                if item.view is UIControl && !(deduped[existingIdx].view is UIControl) {
+                    deduped[existingIdx] = item
+                }
+            } else {
+                deduped.append(item)
+            }
         }
-        return rightmost.control
+        return deduped.sorted { $0.frame.minX < $1.frame.minX }
     }
 
     private func showContent() {
@@ -234,6 +289,10 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
         KaraokeOverlayPresenter.present()
     }
 
+    @objc private func openTranslationSheet() {
+        BilingualControlSheetPresenter.present()
+    }
+
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
@@ -244,7 +303,22 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        !(touch.view is UIControl)
+        // Ignore touches inside any UIControl ancestor or anywhere in the card's header strip
+        // (where Translate, Share, and Expand buttons live).
+        var current = touch.view
+        while let view = current {
+            if view is UIControl { return false }
+            if NSStringFromClass(type(of: view)).contains("CardHeaderView") { return false }
+            if view === cardView { break }
+            current = view.superview
+        }
+        if let card = cardView {
+            let headerCutoff = max(56, frame.minY)
+            if touch.location(in: card).y < headerCutoff {
+                return false
+            }
+        }
+        return true
     }
 
     private func updateBackdrop(_ active: Bool) {

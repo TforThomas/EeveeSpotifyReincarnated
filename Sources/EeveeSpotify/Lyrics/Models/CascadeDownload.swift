@@ -74,6 +74,8 @@ struct CascadeDownloadWalk {
 
     struct Outcome {
         var merged: CascadeLyrics
+        /// Candidates collected in walk order (available for cross-source translation adoption).
+        var candidates: [CascadeCandidate] = []
         /// Per-source failures, in walk order. A failed source is a
         /// source with no components; the walk continues past it.
         var failures: [(source: LyricsSource, error: Error)] = []
@@ -103,6 +105,7 @@ struct CascadeDownloadWalk {
             }
             do {
                 let candidate = try fetch(source, query)
+                outcome.candidates.append(candidate)
                 outcome.merged = CascadeMerger.merge(base: outcome.merged, candidates: [candidate])
             } catch {
                 outcome.failures.append((source: source, error: error))

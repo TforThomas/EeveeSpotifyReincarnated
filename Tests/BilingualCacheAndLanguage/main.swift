@@ -177,6 +177,57 @@ let mixedLyrics = KaraokeLyricsDto(
 )
 check(mixedLyrics.hasTranslations && mixedLyrics.translatedLineIndices == [0, 4],
       "translatedLineIndices omits untranslated, music-note, and background lines")
+let strippedLyrics = mixedLyrics.strippingTranslations()
+check(!strippedLyrics.hasTranslations && strippedLyrics.translatedLineIndices.isEmpty && strippedLyrics.lines.count == mixedLyrics.lines.count,
+      "strippingTranslations removes all translations while preserving original lines")
+
+// MARK: - 5. Configurable disk cache limit, byte accounting, and prefetchCount Codable
+
+let limitDir = FileManager.default.temporaryDirectory
+    .appendingPathComponent("eevee-bilingual-limit-\(UUID().uuidString)", isDirectory: true)
+defer { try? FileManager.default.removeItem(at: limitDir) }
+
+var dynamicLimit = 2
+let limitedCache = BilingualTranslationCache(
+    directory: limitDir,
+    now: { fakeNow },
+    maxDiskEntriesProvider: { dynamicLimit }
+)
+for i in 1...4 {
+    limitedCache.save(
+        contentHash: "track-hash-\(i)",
+        targetLanguage: "zh-Hans",
+        origin: .provider,
+        providerName: "NetEase",
+        lines: ["译文 \(i)"]
+    )
+    usleep(5_000)
+}
+check(limitedCache.cachedDiskCount() == 2, "disk cache pruned to configured dynamic limit (2)")
+check(limitedCache.cachedDiskBytes() > 0, "cachedDiskBytes reports non-zero size for cached files")
+
+dynamicLimit = 0
+limitedCache.pruneToCurrentLimit()
+check(limitedCache.cachedDiskCount() == 0 && limitedCache.cachedDiskBytes() == 0,
+      "setting cache limit to 0 clears disk cache files")
+limitedCache.save(
+    contentHash: "track-hash-off",
+    targetLanguage: "zh-Hans",
+    origin: .provider,
+    providerName: "NetEase",
+    lines: ["仅内存"]
+)
+check(limitedCache.cachedDiskCount() == 0, "cache limit 0 keeps entries in memory without writing to disk")
+check(limitedCache.lookup(contentHash: "track-hash-off", targetLanguage: "zh-Hans")?.lines == ["仅内存"],
+      "cache limit 0 still serves in-memory hits")
+
+var cachePrefOpts = BilingualLyricsOptions()
+cachePrefOpts.cacheLimit = .entries200
+cachePrefOpts.prefetchCount = .songs3
+let encodedCachePref = try? JSONEncoder().encode(cachePrefOpts)
+let decodedCachePref = encodedCachePref.flatMap { try? JSONDecoder().decode(BilingualLyricsOptions.self, from: $0) }
+check(decodedCachePref?.cacheLimit == .entries200 && decodedCachePref?.prefetchCount == .songs3,
+      "BilingualLyricsOptions round-trips cacheLimit and prefetchCount")
 
 print(failures == 0 ? "BilingualCacheAndLanguage: all checks passed" : "BilingualCacheAndLanguage: \(failures) failed")
 exit(failures == 0 ? 0 : 1)

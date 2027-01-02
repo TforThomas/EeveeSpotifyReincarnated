@@ -231,6 +231,57 @@ private enum BilingualLanguagePickerReplacement {
     }
 }
 
+/// Presents `BilingualControlSheetView` directly from non-SwiftUI surfaces (such as the mini lyrics
+/// card's `文A` translate button on the Now Playing screen).
+@available(iOS 15.0, *)
+enum BilingualControlSheetPresenter {
+    private static weak var presentedSheet: UIViewController?
+
+    static func present(trackId: String? = nil) {
+        if let existing = presentedSheet, existing.presentingViewController != nil, !existing.isBeingDismissed {
+            return
+        }
+        guard let host = topViewController() else {
+            writeDebugLog("[Bilingual] BilingualControlSheetPresenter skipped: no top view controller")
+            return
+        }
+
+        let isCompact = UserDefaults.bilingualLyricsOptions.playbackSheetStyle == .compact
+        let isGlass = BilingualGlassStyle.isEnabled
+
+        let rootView = BilingualControlSheetView(trackId: trackId) {
+            guard let sheet = presentedSheet, !sheet.isBeingDismissed else { return }
+            sheet.presentingViewController?.dismiss(animated: true)
+        }
+        let hosting = UIHostingController(rootView: rootView)
+        hosting.overrideUserInterfaceStyle = .dark
+        hosting.view.backgroundColor = isGlass ? .clear : UIColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1)
+        hosting.modalPresentationStyle = .pageSheet
+
+        if let sheet = hosting.sheetPresentationController {
+            if #available(iOS 16.0, *), isCompact {
+                sheet.detents = [.custom(resolver: { _ in 250 }), .medium()]
+            } else {
+                sheet.detents = isCompact ? [.medium()] : [.medium(), .large()]
+                sheet.selectedDetentIdentifier = isCompact ? .medium : .large
+            }
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+        }
+
+        presentedSheet = hosting
+        host.present(hosting, animated: true)
+    }
+
+    private static func topViewController() -> UIViewController? {
+        guard var top = WindowHelper.shared.rootViewController else { return nil }
+        while let presented = top.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        return top
+    }
+}
+
 // MARK: - 3. Hook Spotify's Native Full-Screen LyricsView (Status Pill + Apple Translate Bridge + Live Bilingual Layer)
 
 private var nativeHostKey: UInt8 = 0

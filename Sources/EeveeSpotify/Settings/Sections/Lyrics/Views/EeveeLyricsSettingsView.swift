@@ -5,6 +5,8 @@ struct EeveeLyricsSettingsView: View {
     @State private var karaokeOptions: KaraokeOptions = UserDefaults.karaokeOptions
     @State var bilingualOptions: BilingualLyricsOptions = UserDefaults.bilingualLyricsOptions
     @State var bilingualCacheCount: Int = BilingualTranslationCache.shared.cachedDiskCount()
+    @State var bilingualCacheBytes: Int = BilingualTranslationCache.shared.cachedDiskBytes()
+    @State var offlineLyricsTranslationEnabled: Bool = UserDefaults.offlineLyricsTranslationEnabled
     @State private var globalTimingMs: Int = UserDefaults.lyricsTimingOffsets.globalMs
     @State private var timingEnabled: Bool = UserDefaults.lyricsTimingEnabled
     @State var spicyLyricsApiKey: String = UserDefaults.spicyLyricsApiKey
@@ -47,10 +49,17 @@ struct EeveeLyricsSettingsView: View {
         .onChange(of: bilingualOptions) { newValue in
             UserDefaults.bilingualLyricsOptions = newValue
             BilingualLyricsCoordinator.shared.invalidateForSettingsChange()
+            bilingualCacheCount = BilingualTranslationCache.shared.cachedDiskCount()
+            bilingualCacheBytes = BilingualTranslationCache.shared.cachedDiskBytes()
+        }
+        .onChange(of: offlineLyricsTranslationEnabled) { newValue in
+            UserDefaults.offlineLyricsTranslationEnabled = newValue
         }
         .onAppear {
             bilingualOptions = UserDefaults.bilingualLyricsOptions
             bilingualCacheCount = BilingualTranslationCache.shared.cachedDiskCount()
+            bilingualCacheBytes = BilingualTranslationCache.shared.cachedDiskBytes()
+            offlineLyricsTranslationEnabled = UserDefaults.offlineLyricsTranslationEnabled
         }
         .onChange(of: globalTimingMs) { newValue in
             // Read again: the custom lyrics view may have stored a song's own value since this page opened.

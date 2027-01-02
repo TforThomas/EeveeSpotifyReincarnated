@@ -136,6 +136,42 @@ enum BilingualPlaybackSheetStyle: String, Codable, CaseIterable, Hashable {
     }
 }
 
+/// Maximum number of translated songs retained on disk inside `Library/Caches/EeveeSpotify/BilingualCache`.
+enum BilingualCacheLimit: Int, Codable, CaseIterable, Hashable {
+    case off = 0
+    case entries50 = 50
+    case entries100 = 100
+    case entries200 = 200
+    case entries500 = 500
+    case entries1000 = 1000
+
+    var displayName: String {
+        switch self {
+        case .off: return "bilingual_cache_limit_off".localized
+        default: return String(format: "bilingual_cache_limit_count".localized, rawValue)
+        }
+    }
+}
+
+/// How many upcoming tracks in the queue have their translations silently pre-warmed into cache.
+enum BilingualPrefetchCount: Int, Codable, CaseIterable, Hashable {
+    /// Follows the lyrics cascade prefetch window (or 2 tracks when cascade is off).
+    case followLyrics = -1
+    case off = 0
+    case songs1 = 1
+    case songs3 = 3
+    case songs5 = 5
+    case songs10 = 10
+
+    var displayName: String {
+        switch self {
+        case .followLyrics: return "bilingual_prefetch_follow_lyrics".localized
+        case .off: return "bilingual_prefetch_off".localized
+        default: return String(format: "bilingual_prefetch_count".localized, rawValue)
+        }
+    }
+}
+
 /// User-configurable preferences for the bilingual real-time lyrics engine.
 struct BilingualLyricsOptions: Codable, Hashable {
     var enabled: Bool = true
@@ -144,6 +180,10 @@ struct BilingualLyricsOptions: Codable, Hashable {
     var preferredTranslationSource: BilingualTranslationSourcePreference = .auto
     /// Controls complexity of the playback-page translation sheet (compact vs full).
     var playbackSheetStyle: BilingualPlaybackSheetStyle = .full
+    /// Maximum number of translation cache entries retained in `Library/Caches`.
+    var cacheLimit: BilingualCacheLimit = .entries500
+    /// Number of upcoming tracks to silently pre-warm translations for (or follow lyrics prefetch).
+    var prefetchCount: BilingualPrefetchCount = .followLyrics
     /// When the active lyrics source has no target-language translation, query translation-capable
     /// providers (NetEase, AMLL TTML DB, lrc.red, LiriQo) and align to the active timeline.
     var crossSourceLookup: Bool = true
@@ -173,6 +213,8 @@ struct BilingualLyricsOptions: Codable, Hashable {
         targetLanguage: BilingualTargetLanguage = .auto,
         preferredTranslationSource: BilingualTranslationSourcePreference = .auto,
         playbackSheetStyle: BilingualPlaybackSheetStyle = .full,
+        cacheLimit: BilingualCacheLimit = .entries500,
+        prefetchCount: BilingualPrefetchCount = .followLyrics,
         crossSourceLookup: Bool = true,
         systemTranslationFallback: Bool = true,
         showInCustomView: Bool = true,
@@ -184,6 +226,8 @@ struct BilingualLyricsOptions: Codable, Hashable {
         self.targetLanguage = targetLanguage
         self.preferredTranslationSource = preferredTranslationSource
         self.playbackSheetStyle = playbackSheetStyle
+        self.cacheLimit = cacheLimit
+        self.prefetchCount = prefetchCount
         self.crossSourceLookup = crossSourceLookup
         self.systemTranslationFallback = systemTranslationFallback
         self.showInCustomView = showInCustomView
@@ -197,6 +241,8 @@ struct BilingualLyricsOptions: Codable, Hashable {
         case targetLanguage
         case preferredTranslationSource
         case playbackSheetStyle
+        case cacheLimit
+        case prefetchCount
         case crossSourceLookup
         case systemTranslationFallback
         case showInCustomView
@@ -228,6 +274,16 @@ struct BilingualLyricsOptions: Codable, Hashable {
         } else {
             playbackSheetStyle = .full
         }
+        if let rawLimit = try container.decodeIfPresent(Int.self, forKey: .cacheLimit) {
+            cacheLimit = BilingualCacheLimit(rawValue: rawLimit) ?? .entries500
+        } else {
+            cacheLimit = .entries500
+        }
+        if let rawPrefetch = try container.decodeIfPresent(Int.self, forKey: .prefetchCount) {
+            prefetchCount = BilingualPrefetchCount(rawValue: rawPrefetch) ?? .followLyrics
+        } else {
+            prefetchCount = .followLyrics
+        }
         crossSourceLookup = try container.decodeIfPresent(Bool.self, forKey: .crossSourceLookup) ?? true
         systemTranslationFallback = try container.decodeIfPresent(Bool.self, forKey: .systemTranslationFallback) ?? true
         showInCustomView = try container.decodeIfPresent(Bool.self, forKey: .showInCustomView) ?? true
@@ -246,6 +302,8 @@ struct BilingualLyricsOptions: Codable, Hashable {
         try container.encode(targetLanguage.rawValue, forKey: .targetLanguage)
         try container.encode(preferredTranslationSource.rawValue, forKey: .preferredTranslationSource)
         try container.encode(playbackSheetStyle.rawValue, forKey: .playbackSheetStyle)
+        try container.encode(cacheLimit.rawValue, forKey: .cacheLimit)
+        try container.encode(prefetchCount.rawValue, forKey: .prefetchCount)
         try container.encode(crossSourceLookup, forKey: .crossSourceLookup)
         try container.encode(systemTranslationFallback, forKey: .systemTranslationFallback)
         try container.encode(showInCustomView, forKey: .showInCustomView)
