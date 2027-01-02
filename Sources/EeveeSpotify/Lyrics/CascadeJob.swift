@@ -45,6 +45,7 @@ final class CascadeJobCenter {
         }
         core.onJobSettled = { trackId in
             CascadePrefetchCenter.shared.noteJobSettled(trackId)
+            BilingualLyricsCoordinator.shared.clearLyricsFetchingStatus(forTrackId: trackId)
         }
         core.onRateLimit = { source, kind in
             // Only prefetch rate limits feed the planner's doubling backoff; a playback job's rate limit is
@@ -336,6 +337,7 @@ final class CascadeJobCenter {
     private func publishChannelB(trackId: String, merged: CascadeLyrics) {
         guard let karaoke = merged.karaokeForChannelB() else { return }
         KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: karaoke)
+        BilingualLyricsCoordinator.shared.clearLyricsFetchingStatus(forTrackId: trackId)
         BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(trackId: trackId, lyrics: karaoke)
     }
 

@@ -7,8 +7,109 @@ import UIKit
 struct BilingualLanguagePickerHookGroup: HookGroup {}
 struct BilingualNativeFullscreenHookGroup: HookGroup {}
 struct BilingualSingalongFullscreenHookGroup: HookGroup {}
+struct KaraokeFullscreenRedirectHookGroup: HookGroup {}
+struct KaraokeSingalongRedirectHookGroup: HookGroup {}
 
-// MARK: - 1. Hook Spotify's Native "Translate Lyrics" Bottom Sheet
+// MARK: - 1. Redirect Native Full-Screen Lyrics to Custom Karaoke View When Enabled
+
+private var karaokeRedirectPendingKey: UInt8 = 0
+
+@available(iOS 15.0, *)
+private enum KaraokeFullscreenRedirect {
+    static var shouldRedirect: Bool {
+        UserDefaults.karaokeOptions.enabled
+            && UserDefaults.customLyricsViewSourceAllowed
+            && !KaraokeOverlayPresenter.isPresented
+            && KaraokeOverlayPresenter.isAvailableForCurrentTrack()
+    }
+
+    static func prepareIfNeeded(for controller: UIViewController) {
+        guard shouldRedirect else { return }
+        objc_setAssociatedObject(controller, &karaokeRedirectPendingKey, true, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        controller.view.alpha = 0
+        if let root = rootContainer(of: controller), root.presentingViewController != nil {
+            root.view.alpha = 0
+        }
+    }
+
+    static func executeIfPending(for controller: UIViewController) {
+        guard objc_getAssociatedObject(controller, &karaokeRedirectPendingKey) as? Bool == true else { return }
+        objc_setAssociatedObject(controller, &karaokeRedirectPendingKey, false, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+
+        guard shouldRedirect else {
+            restoreVisibility(of: controller)
+            return
+        }
+
+        let root = rootContainer(of: controller) ?? controller
+        if let presenting = root.presentingViewController {
+            presenting.dismiss(animated: false) {
+                KaraokeOverlayPresenter.present()
+            }
+            writeDebugLog("[Karaoke] Redirected native fullscreen lyrics presentation to custom KaraokeLyricsView")
+            return
+        }
+        if let nav = controller.navigationController, nav.viewControllers.count > 1 {
+            nav.popViewController(animated: false)
+            DispatchQueue.main.async {
+                KaraokeOverlayPresenter.present()
+            }
+            writeDebugLog("[Karaoke] Redirected native fullscreen lyrics push to custom KaraokeLyricsView")
+            return
+        }
+
+        restoreVisibility(of: controller)
+    }
+
+    private static func rootContainer(of controller: UIViewController) -> UIViewController? {
+        var current = controller
+        while let parent = current.parent {
+            current = parent
+        }
+        return current
+    }
+
+    private static func restoreVisibility(of controller: UIViewController) {
+        controller.view.alpha = 1
+        rootContainer(of: controller)?.view.alpha = 1
+    }
+}
+
+class KaraokeFullscreenElementRedirectHook: ClassHook<UIViewController> {
+    typealias Group = KaraokeFullscreenRedirectHookGroup
+    static let targetName = "_TtC32Lyrics_FullscreenElementPageImpl31FullscreenElementViewController"
+
+    func viewWillAppear(_ animated: Bool) {
+        orig.viewWillAppear(animated)
+        guard #available(iOS 15.0, *) else { return }
+        KaraokeFullscreenRedirect.prepareIfNeeded(for: target)
+    }
+
+    func viewDidAppear(_ animated: Bool) {
+        orig.viewDidAppear(animated)
+        guard #available(iOS 15.0, *) else { return }
+        KaraokeFullscreenRedirect.executeIfPending(for: target)
+    }
+}
+
+class KaraokeSingalongElementRedirectHook: ClassHook<UIViewController> {
+    typealias Group = KaraokeSingalongRedirectHookGroup
+    static let targetName = "_TtC34Lyrics_FullscreenSingalongPageImpl31FullscreenElementViewController"
+
+    func viewWillAppear(_ animated: Bool) {
+        orig.viewWillAppear(animated)
+        guard #available(iOS 15.0, *) else { return }
+        KaraokeFullscreenRedirect.prepareIfNeeded(for: target)
+    }
+
+    func viewDidAppear(_ animated: Bool) {
+        orig.viewDidAppear(animated)
+        guard #available(iOS 15.0, *) else { return }
+        KaraokeFullscreenRedirect.executeIfPending(for: target)
+    }
+}
+
+// MARK: - 2. Hook Spotify's Native "Translate Lyrics" Bottom Sheet
 
 private var bilingualPickerInstalledKey: UInt8 = 0
 private var bilingualPickerHostingKey: UInt8 = 0
@@ -39,6 +140,12 @@ class BilingualTranslationLanguagePickerHook: ClassHook<UIViewController> {
 
 @available(iOS 15.0, *)
 private enum BilingualLanguagePickerReplacement {
+    private static var preferredSheetHeight: CGFloat {
+        let isCompact = UserDefaults.bilingualLyricsOptions.playbackSheetStyle == .compact
+        let screenHeight = UIScreen.main.bounds.height
+        return isCompact ? min(screenHeight * 0.34, 260) : min(screenHeight * 0.72, 560)
+    }
+
     static func install(in controller: UIViewController) {
         if objc_getAssociatedObject(controller, &bilingualPickerInstalledKey) as? Bool == true {
             hideSpotifySubviews(in: controller)
@@ -46,21 +153,24 @@ private enum BilingualLanguagePickerReplacement {
         }
         objc_setAssociatedObject(controller, &bilingualPickerInstalledKey, true, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
 
+        let isGlass = BilingualGlassStyle.isEnabled
+        let surfaceBg: UIColor = isGlass ? .clear : UIColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1)
+
         let rootView = BilingualControlSheetView { [weak controller] in
             controller?.dismiss(animated: true)
         }
         let hosting = UIHostingController(rootView: rootView)
         hosting.overrideUserInterfaceStyle = .dark
-        hosting.view.backgroundColor = UIColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1)
+        hosting.view.backgroundColor = surfaceBg
         hosting.view.translatesAutoresizingMaskIntoConstraints = false
 
         controller.overrideUserInterfaceStyle = .dark
-        controller.view.backgroundColor = UIColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1)
+        controller.view.backgroundColor = surfaceBg
         controller.addChild(hosting)
         controller.view.addSubview(hosting.view)
 
-        let preferredHeight = min(UIScreen.main.bounds.height * 0.72, 560)
-        let minHeightConstraint = hosting.view.heightAnchor.constraint(greaterThanOrEqualToConstant: min(preferredHeight, 480))
+        let targetHeight = preferredSheetHeight
+        let minHeightConstraint = hosting.view.heightAnchor.constraint(greaterThanOrEqualToConstant: min(targetHeight, 480))
         minHeightConstraint.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
@@ -74,21 +184,34 @@ private enum BilingualLanguagePickerReplacement {
 
         objc_setAssociatedObject(controller, &bilingualPickerHostingKey, hosting, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
 
-        controller.preferredContentSize = CGSize(width: UIScreen.main.bounds.width, height: preferredHeight)
+        controller.preferredContentSize = CGSize(width: UIScreen.main.bounds.width, height: targetHeight)
         if let sheet = controller.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.selectedDetentIdentifier = .large
+            let isCompact = UserDefaults.bilingualLyricsOptions.playbackSheetStyle == .compact
+            sheet.detents = isCompact ? [.medium()] : [.medium(), .large()]
+            sheet.selectedDetentIdentifier = isCompact ? .medium : .large
             sheet.prefersGrabberVisible = true
             sheet.prefersScrollingExpandsWhenScrolledToEdge = true
         }
 
         hideSpotifySubviews(in: controller)
-        writeDebugLog("[Bilingual] Replaced native TranslationLanguagePickerViewController with BilingualControlSheetView")
+        writeDebugLog("[Bilingual] Replaced native TranslationLanguagePickerViewController with BilingualControlSheetView (glass=\(isGlass))")
     }
 
     static func refreshLayout(in controller: UIViewController) {
-        let preferredHeight = min(UIScreen.main.bounds.height * 0.72, 560)
-        controller.preferredContentSize = CGSize(width: UIScreen.main.bounds.width, height: preferredHeight)
+        let targetHeight = preferredSheetHeight
+        controller.preferredContentSize = CGSize(width: UIScreen.main.bounds.width, height: targetHeight)
+        if BilingualGlassStyle.isEnabled {
+            controller.view.backgroundColor = .clear
+            var ancestor = controller.view.superview
+            var depth = 0
+            while let view = ancestor, depth < 3, !(view is UIWindow) {
+                if !NSStringFromClass(type(of: view)).contains("Dimming") {
+                    view.backgroundColor = .clear
+                }
+                ancestor = view.superview
+                depth += 1
+            }
+        }
         hideSpotifySubviews(in: controller)
     }
 
@@ -108,7 +231,7 @@ private enum BilingualLanguagePickerReplacement {
     }
 }
 
-// MARK: - 2. Hook Spotify's Native Full-Screen LyricsView (Status Pill + Apple Translate Bridge + Live Bilingual Layer)
+// MARK: - 3. Hook Spotify's Native Full-Screen LyricsView (Status Pill + Apple Translate Bridge + Live Bilingual Layer)
 
 private var nativeHostKey: UInt8 = 0
 
@@ -227,14 +350,20 @@ private final class BilingualNativeFullscreenHost: UIView {
         }
     }
 
-    /// Pass all touches through to Spotify's native lyrics view whenever the live override is inactive.
+    /// Pass touches through to Spotify's native lyrics view whenever live override is inactive,
+    /// except in the top pill strip while a status pill is actively shown so the user can swipe/collapse/close it.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard isLiveLyricsVisible else { return nil }
-        return super.hitTest(point, with: event)
+        if isLiveLyricsVisible {
+            return super.hitTest(point, with: event)
+        }
+        if BilingualLyricsCoordinator.shared.uiState.status != .idle && point.y <= 60 {
+            return super.hitTest(point, with: event)
+        }
+        return nil
     }
 }
 
-// MARK: - 3. SwiftUI Overlay Hosted Inside Native Full-Screen LyricsView
+// MARK: - 4. SwiftUI Overlay Hosted Inside Native Full-Screen LyricsView
 
 @available(iOS 15.0, *)
 private struct BilingualNativeLyricsOverlayView: View {
@@ -321,17 +450,26 @@ private struct BilingualNativeLiveScrollView: View {
     let displayMode: BilingualDisplayMode
     let screenWidth: CGFloat
 
+    private var visibleIndices: [Int] {
+        if displayMode == .translationOnly && lyrics.hasTranslations {
+            return lyrics.translatedLineIndices
+        }
+        return Array(lyrics.lines.indices)
+    }
+
     var body: some View {
+        let indices = visibleIndices
         TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
             let offset = UserDefaults.lyricsTimingEnabled
                 ? UserDefaults.lyricsTimingOffsets.effectiveMs(forTrackId: trackId) : 0
             let currentMs = KaraokePlaybackTracker.shared.currentPositionMs() - offset
             let unsynced = lyrics.isUnsyncedDisplay
-            let activeIndex = unsynced ? nil : activeLineIndex(at: currentMs)
+            let activeIndex = unsynced ? nil : activeLineIndex(in: indices, at: currentMs)
 
             BilingualNativeLiveLinesList(
                 lyrics: lyrics,
                 layouts: layouts,
+                visibleIndices: indices,
                 displayMode: displayMode,
                 currentMs: currentMs,
                 activeLineIndex: activeIndex,
@@ -340,10 +478,10 @@ private struct BilingualNativeLiveScrollView: View {
         }
     }
 
-    private func activeLineIndex(at currentMs: Int) -> Int? {
-        guard !lyrics.lines.isEmpty else { return nil }
-        for (index, line) in lyrics.lines.enumerated().reversed() where !line.isBackground {
-            if currentMs >= line.startMs {
+    private func activeLineIndex(in indices: [Int], at currentMs: Int) -> Int? {
+        guard !indices.isEmpty else { return nil }
+        for index in indices.reversed() where !lyrics.lines[index].isBackground {
+            if currentMs >= lyrics.lines[index].startMs {
                 return index
             }
         }
@@ -355,6 +493,7 @@ private struct BilingualNativeLiveScrollView: View {
 private struct BilingualNativeLiveLinesList: View {
     let lyrics: KaraokeLyricsDto
     let layouts: [KaraokeLineLayout]
+    let visibleIndices: [Int]
     let displayMode: BilingualDisplayMode
     let currentMs: Int
     let activeLineIndex: Int?
@@ -388,21 +527,23 @@ private struct BilingualNativeLiveLinesList: View {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     Spacer().frame(height: 36)
 
-                    ForEach(Array(layouts.enumerated()), id: \.offset) { index, layout in
-                        KaraokeLineView(
-                            layout: layout,
-                            currentMs: lineMs(for: index),
-                            isActiveLine: unsynced || index == activeLineIndex || isStillSung(index),
-                            availableWidth: max(0, screenWidth - horizontalPadding * 2),
-                            alignment: .leading,
-                            isBackground: lyrics.lines.indices.contains(index) && lyrics.lines[index].isBackground,
-                            blursInactive: false,
-                            translation: lyrics.lines.indices.contains(index) ? lyrics.lines[index].translation : nil,
-                            displayMode: displayMode,
-                            respectCustomViewToggle: false
-                        )
-                        .id(index)
-                        .padding(.horizontal, horizontalPadding)
+                    ForEach(visibleIndices, id: \.self) { index in
+                        if layouts.indices.contains(index) {
+                            KaraokeLineView(
+                                layout: layouts[index],
+                                currentMs: lineMs(for: index),
+                                isActiveLine: unsynced || index == activeLineIndex || isStillSung(index),
+                                availableWidth: max(0, screenWidth - horizontalPadding * 2),
+                                alignment: .leading,
+                                isBackground: lyrics.lines[index].isBackground,
+                                blursInactive: false,
+                                translation: lyrics.lines[index].translation,
+                                displayMode: displayMode,
+                                respectCustomViewToggle: false
+                            )
+                            .id(index)
+                            .padding(.horizontal, horizontalPadding)
+                        }
                     }
 
                     KaraokeCreditsFooterView(lyrics: lyrics)
@@ -416,8 +557,7 @@ private struct BilingualNativeLiveLinesList: View {
                 proxy.scrollTo(activeLineIndex, anchor: UnitPoint(x: 0.5, y: 0.35))
             }
             .onChange(of: activeLineIndex) { newIndex in
-                let target = newIndex ?? 0
-                guard target < lyrics.lines.count else { return }
+                guard let target = newIndex ?? visibleIndices.first, target < lyrics.lines.count else { return }
                 withAnimation(.easeInOut(duration: 0.45)) {
                     proxy.scrollTo(target, anchor: UnitPoint(x: 0.5, y: 0.35))
                 }
@@ -431,6 +571,16 @@ private struct BilingualNativeLiveLinesList: View {
 
 func activateBilingualPlaybackUI() {
     guard #available(iOS 15.0, *) else { return }
+
+    if findTweakClass(KaraokeFullscreenElementRedirectHook.targetName) != nil {
+        KaraokeFullscreenRedirectHookGroup().activate()
+        eeveeLog("[EeveeSpotify][Karaoke] Fullscreen lyrics button redirect hook active")
+    }
+
+    if findTweakClass(KaraokeSingalongElementRedirectHook.targetName) != nil {
+        KaraokeSingalongRedirectHookGroup().activate()
+        eeveeLog("[EeveeSpotify][Karaoke] Singalong fullscreen redirect hook active")
+    }
 
     if findTweakClass(BilingualTranslationLanguagePickerHook.targetName) != nil {
         BilingualLanguagePickerHookGroup().activate()

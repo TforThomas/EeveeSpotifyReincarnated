@@ -155,11 +155,28 @@ check(modeOpts.enabled == false && modeOpts.effectiveDisplayMode == .originalOnl
       "setDisplayMode(.originalOnly) disables bilingual and selects originalOnly")
 modeOpts.setDisplayMode(.bilingual)
 modeOpts.preferredTranslationSource = .appleTranslate
+modeOpts.playbackSheetStyle = .compact
 let encodedModeOpts = try? JSONEncoder().encode(modeOpts)
 let decodedModeOpts = encodedModeOpts.flatMap { try? JSONDecoder().decode(BilingualLyricsOptions.self, from: $0) }
 check(decodedModeOpts?.displayMode == .bilingual
-      && decodedModeOpts?.preferredTranslationSource == .appleTranslate,
-      "BilingualLyricsOptions round-trips displayMode and preferredTranslationSource")
+      && decodedModeOpts?.preferredTranslationSource == .appleTranslate
+      && decodedModeOpts?.playbackSheetStyle == .compact,
+      "BilingualLyricsOptions round-trips displayMode, preferredTranslationSource, and playbackSheetStyle")
+
+// Non-1:1 partial translation filtering for translationOnly mode
+let mixedLyrics = KaraokeLyricsDto(
+    lines: [
+        KaraokeLineDto(syllables: [KaraokeSyllableDto(text: "Hello", startMs: 1000, endMs: 1500, isPartOfWord: false)], startMs: 1000, endMs: 1500, translation: "你好"),
+        KaraokeLineDto(syllables: [KaraokeSyllableDto(text: "Yeah", startMs: 2000, endMs: 2400, isPartOfWord: false)], startMs: 2000, endMs: 2400, translation: nil),
+        KaraokeLineDto(syllables: [KaraokeSyllableDto(text: "Oh", startMs: 3000, endMs: 3400, isPartOfWord: false)], startMs: 3000, endMs: 3400, translation: "♪"),
+        KaraokeLineDto(syllables: [KaraokeSyllableDto(text: "(echo)", startMs: 3500, endMs: 3800, isPartOfWord: false)], startMs: 3500, endMs: 3800, isBackground: true, translation: "回声"),
+        KaraokeLineDto(syllables: [KaraokeSyllableDto(text: "World", startMs: 4000, endMs: 4500, isPartOfWord: false)], startMs: 4000, endMs: 4500, translation: "世界")
+    ],
+    songWriters: [],
+    providerCode: nil
+)
+check(mixedLyrics.hasTranslations && mixedLyrics.translatedLineIndices == [0, 4],
+      "translatedLineIndices omits untranslated, music-note, and background lines")
 
 print(failures == 0 ? "BilingualCacheAndLanguage: all checks passed" : "BilingualCacheAndLanguage: \(failures) failed")
 exit(failures == 0 ? 0 : 1)

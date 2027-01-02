@@ -116,6 +116,17 @@ struct KaraokeLineDto: Codable {
 
     var plainText: String { syllables.plainText }
 
+    /// Non-empty, non-note translation text for this line, or nil if this line has no substantive translation.
+    var meaningfulTranslation: String? {
+        guard !isBackground else { return nil }
+        guard let trimmed = translation?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != "♪" else {
+            return nil
+        }
+        return trimmed
+    }
+
     var words: [[KaraokeSyllableDto]] {
         var result: [[KaraokeSyllableDto]] = []
         var current: [KaraokeSyllableDto] = []
@@ -189,11 +200,15 @@ struct KaraokeLyricsDto: Codable {
     var translationOrigin: LyricsTranslationOrigin? = nil
     var translationProviderName: String? = nil
 
-    /// Whether at least one non-background line carries a non-empty translation.
+    /// Whether at least one non-background line carries a substantive translation.
     var hasTranslations: Bool {
-        lines.contains {
-            !$0.isBackground && !($0.translation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        }
+        lines.contains { $0.meaningfulTranslation != nil }
+    }
+
+    /// Indices of lines that carry a substantive translation (used by translation-only mode to omit
+    /// untranslated original-language lines when original and translated lines are not 1:1).
+    var translatedLineIndices: [Int] {
+        lines.indices.filter { lines[$0].meaningfulTranslation != nil }
     }
 
     /// Returns a copy with line-level translations attached to non-background lines, leaving all

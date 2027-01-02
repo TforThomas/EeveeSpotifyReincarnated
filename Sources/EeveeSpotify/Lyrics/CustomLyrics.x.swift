@@ -279,6 +279,7 @@ private func publishFetchedKaraokeLyrics(_ dto: LyricsDto, trackId: String, sour
         since: mark
     ), karaokeBelongsToFetchedSource(parsed, source: source) {
         KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: parsed)
+        BilingualLyricsCoordinator.shared.clearLyricsFetchingStatus(forTrackId: trackId)
         BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(
             trackId: trackId,
             lyrics: parsed,
@@ -289,6 +290,7 @@ private func publishFetchedKaraokeLyrics(_ dto: LyricsDto, trackId: String, sour
     guard !KaraokeLyricsStore.shared.wasSet(trackId: trackId, since: mark) else { return }
     guard let karaoke = KaraokeLyricsDto.lineSynced(from: dto, providerName: source.description) else { return }
     KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: karaoke)
+    BilingualLyricsCoordinator.shared.clearLyricsFetchingStatus(forTrackId: trackId)
     BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(
         trackId: trackId,
         lyrics: karaoke,

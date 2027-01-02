@@ -38,11 +38,20 @@ struct KaraokeLyricsView: View {
             BilingualControlSheetView(trackId: model.trackId) {
                 showTranslationSheet = false
             }
+            .bilingualGlassSheetPresentation(compact: bilingualUI.playbackSheetStyle == .compact)
         }
     }
 
+    private func displayedLineIndices(in lyrics: KaraokeLyricsDto) -> [Int] {
+        if bilingualUI.displayMode == .translationOnly && lyrics.hasTranslations {
+            return lyrics.translatedLineIndices
+        }
+        return Array(lyrics.lines.indices)
+    }
+
     private func content(lyrics: KaraokeLyricsDto, layouts: [KaraokeLineLayout], screenWidth: CGFloat) -> some View {
-        TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
+        let visibleIndices = displayedLineIndices(in: lyrics)
+        return TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
             // The user's timing correction shifts the position this view compares line timestamps against,
             // instead of rewriting the stored lyrics: a positive offset therefore shows every line later.
             let currentMs = KaraokePlaybackTracker.shared.currentPositionMs() - model.timingOffsetMs
@@ -50,19 +59,20 @@ struct KaraokeLyricsView: View {
             KaraokeScrollingLines(
                 lyrics: lyrics,
                 layouts: layouts,
+                visibleIndices: visibleIndices,
                 options: options,
                 displayMode: bilingualUI.displayMode,
                 currentMs: currentMs,
-                activeLineIndex: activeLineIndex(in: lyrics, at: currentMs),
+                activeLineIndex: activeLineIndex(in: lyrics, visibleIndices: visibleIndices, at: currentMs),
                 screenWidth: screenWidth
             )
         }
     }
 
-    private func activeLineIndex(in lyrics: KaraokeLyricsDto, at currentMs: Int) -> Int? {
-        guard !lyrics.lines.isEmpty, !lyrics.isUnsyncedDisplay else { return nil }
-        for (index, line) in lyrics.lines.enumerated().reversed() where !line.isBackground {
-            if currentMs >= line.startMs {
+    private func activeLineIndex(in lyrics: KaraokeLyricsDto, visibleIndices: [Int], at currentMs: Int) -> Int? {
+        guard !visibleIndices.isEmpty, !lyrics.isUnsyncedDisplay else { return nil }
+        for index in visibleIndices.reversed() where !lyrics.lines[index].isBackground {
+            if currentMs >= lyrics.lines[index].startMs {
                 return index
             }
         }
@@ -166,6 +176,7 @@ struct KaraokeLyricsView: View {
 private struct KaraokeScrollingLines: View {
     let lyrics: KaraokeLyricsDto
     let layouts: [KaraokeLineLayout]
+    let visibleIndices: [Int]
     let options: KaraokeOptions
     let displayMode: BilingualDisplayMode
     let currentMs: Int
@@ -216,6 +227,7 @@ private struct KaraokeScrollingLines: View {
         let duet = options.textAlignment == .duet && lyrics.lines.contains { $0.isOpposite }
         let flip: CGFloat = options.reversedDirection ? -1 : 1
         let unsynced = lyrics.isUnsyncedDisplay
+        let isTranslationFiltered = displayMode == .translationOnly && lyrics.hasTranslations
 
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
@@ -223,35 +235,41 @@ private struct KaraokeScrollingLines: View {
                 LazyVStack(alignment: alignment, spacing: 28) {
                     Spacer().frame(height: 100)
 
-                    if !unsynced, let first = lyrics.lines.first, first.startMs >= KaraokeInterludeView.minimumGapMs {
-                        interlude(from: 0, to: first.startMs, index: -1, lead: nil, alignment: alignment)
+                    if !unsynced, let firstIndex = visibleIndices.first,
+                       lyrics.lines[firstIndex].startMs >= KaraokeInterludeView.minimumGapMs {
+                        interlude(from: 0, to: lyrics.lines[firstIndex].startMs, index: -1, lead: nil, alignment: alignment)
                     }
 
-                    ForEach(Array(layouts.enumerated()), id: \.offset) { index, layout in
-                        KaraokeLineView(
-                            layout: layout,
-                            // Only the line being sung needs the live position.
-                            currentMs: lineMs(for: index),
-                            isActiveLine: unsynced || index == activeLineIndex || isStillSung(index),
-                            availableWidth: max(0, screenWidth - horizontalPadding * 2),
-                            alignment: duet
-                                ? (lyrics.lines.indices.contains(index) && lyrics.lines[index].isOpposite ? .trailing : .leading)
-                                : alignment,
-                            isBackground: lyrics.lines.indices.contains(index) && lyrics.lines[index].isBackground,
-                            blursInactive: !unsynced,
-                            translation: lyrics.lines.indices.contains(index) ? lyrics.lines[index].translation : nil,
-                            displayMode: displayMode
-                        )
-                        .id(index)
-                        .padding(.horizontal, horizontalPadding)
-                        .scaleEffect(x: 1, y: flip)
+                    ForEach(Array(visibleIndices.enumerated()), id: \.element) { pos, index in
+                        if layouts.indices.contains(index) {
+                            KaraokeLineView(
+                                layout: layouts[index],
+                                // Only the line being sung needs the live position.
+                                currentMs: lineMs(for: index),
+                                isActiveLine: unsynced || index == activeLineIndex || isStillSung(index),
+                                availableWidth: max(0, screenWidth - horizontalPadding * 2),
+                                alignment: duet && !isTranslationFiltered
+                                    ? (lyrics.lines[index].isOpposite ? .trailing : .leading)
+                                    : alignment,
+                                isBackground: lyrics.lines[index].isBackground,
+                                blursInactive: !unsynced,
+                                translation: lyrics.lines[index].translation,
+                                displayMode: displayMode
+                            )
+                            .id(index)
+                            .padding(.horizontal, horizontalPadding)
+                            .scaleEffect(x: 1, y: flip)
 
-                        if !unsynced, index + 1 < lyrics.lines.count {
-                            let lead = leadIndex(for: index)
-                            let gapStart = lyrics.lines[lead...index].map(\.endMs).max() ?? lyrics.lines[index].endMs
-                            let gapEnd = lyrics.lines[index + 1].startMs
-                            if gapEnd - gapStart >= KaraokeInterludeView.minimumGapMs {
-                                interlude(from: gapStart, to: gapEnd, index: index, lead: lead, alignment: alignment)
+                            if !unsynced, pos + 1 < visibleIndices.count {
+                                let nextIndex = visibleIndices[pos + 1]
+                                let lead = isTranslationFiltered ? index : leadIndex(for: index)
+                                let gapStart = isTranslationFiltered
+                                    ? lyrics.lines[index].endMs
+                                    : (lyrics.lines[lead...index].map(\.endMs).max() ?? lyrics.lines[index].endMs)
+                                let gapEnd = lyrics.lines[nextIndex].startMs
+                                if gapEnd - gapStart >= KaraokeInterludeView.minimumGapMs {
+                                    interlude(from: gapStart, to: gapEnd, index: index, lead: lead, alignment: alignment)
+                                }
                             }
                         }
                     }
@@ -269,8 +287,7 @@ private struct KaraokeScrollingLines: View {
             }
             .onChange(of: activeLineIndex) { newIndex in
                 // No active line: the song went back to its intro, so show its beginning.
-                let target = newIndex ?? 0
-                guard target < lyrics.lines.count else { return }
+                guard let target = newIndex ?? visibleIndices.first, target < lyrics.lines.count else { return }
                 // Single-curve stand-in for SpicyLyrics' overshoot scroll.
                 withAnimation(.timingCurve(0.3, 1.4, 0.7, 1.0, duration: 0.8)) {
                     proxy.scrollTo(target, anchor: UnitPoint(x: 0.5, y: 0.38))

@@ -1,7 +1,11 @@
 import SwiftUI
+import UIKit
 
 /// Interactive bottom sheet used both as the replacement for Spotify's native "Translate lyrics"
 /// picker and as the translation/source control sheet in Eevee's custom Karaoke lyrics view.
+/// - Matches EeveeSpotify's Liquid Glass aesthetic when Liquid Glass is enabled, and adapts cleanly
+///   to native dark styling when Liquid Glass is disabled.
+/// - Respects the user's playback sheet complexity preference (`compact` vs `full`).
 @available(iOS 15.0, *)
 struct BilingualControlSheetView: View {
     var trackId: String? = nil
@@ -9,10 +13,17 @@ struct BilingualControlSheetView: View {
 
     @ObservedObject private var uiState = BilingualLyricsCoordinator.shared.uiState
     @State private var persistAsDefault = false
+    @State private var expandedCompactOverrides = false
 
     private let accentGreen = Color(red: 0.11, green: 0.73, blue: 0.33)
-    private let sheetBackground = Color(red: 0.10, green: 0.10, blue: 0.11)
-    private let cardBackground = Color.white.opacity(0.08)
+    private let accentGreenUI = UIColor(red: 0.11, green: 0.73, blue: 0.33, alpha: 0.42)
+    private let nonGlassBackground = Color(red: 0.10, green: 0.10, blue: 0.11)
+    private let nonGlassCardBackground = Color.white.opacity(0.08)
+
+    private var isGlass: Bool { BilingualGlassStyle.isEnabled }
+    private var showFullControls: Bool {
+        uiState.playbackSheetStyle == .full || expandedCompactOverrides
+    }
 
     private var effectiveTrackId: String? {
         if let trackId, !trackId.isEmpty { return trackId }
@@ -32,8 +43,7 @@ struct BilingualControlSheetView: View {
         if let provider = currentLyrics?.providerName, !provider.isEmpty {
             return provider
         }
-        let configured = UserDefaults.lyricsSource
-        return configured.description
+        return UserDefaults.lyricsSource.description
     }
 
     private var activeTranslationLabel: String {
@@ -63,32 +73,43 @@ struct BilingualControlSheetView: View {
 
     var body: some View {
         ZStack {
-            sheetBackground.ignoresSafeArea()
+            if isGlass {
+                BilingualGlassSheetBackdrop()
+                    .ignoresSafeArea()
+            } else {
+                nonGlassBackground
+                    .ignoresSafeArea()
+            }
 
             VStack(spacing: 0) {
                 headerBar
                     .padding(.horizontal, 18)
-                    .padding(.top, 16)
+                    .padding(.top, 18)
                     .padding(.bottom, 12)
 
                 Divider()
-                    .background(Color.white.opacity(0.12))
+                    .background(Color.white.opacity(isGlass ? 0.16 : 0.12))
 
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 18) {
                         if uiState.status != .idle {
                             HStack {
                                 Spacer()
-                                BilingualStatusPillView()
+                                BilingualStatusPillView(compact: true, interactive: false)
                                 Spacer()
                             }
                             .padding(.top, 2)
                         }
 
                         displayModeSection
-                        translationSourceSection
-                        lyricsSourceSection
-                        languageAndPersistenceSection
+
+                        if showFullControls {
+                            translationSourceSection
+                            lyricsSourceSection
+                            languageAndPersistenceSection
+                        } else {
+                            expandSourcesButton
+                        }
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 16)
@@ -108,7 +129,7 @@ struct BilingualControlSheetView: View {
                     .foregroundColor(.white)
                 Text(String(format: "bilingual_sheet_subtitle".localized, activeLyricsSourceLabel, activeTranslationLabel))
                     .font(.system(size: 12, weight: .regular))
-                    .foregroundColor(.white.opacity(0.62))
+                    .foregroundColor(.white.opacity(0.68))
                     .lineLimit(1)
             }
 
@@ -117,10 +138,20 @@ struct BilingualControlSheetView: View {
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(.white.opacity(0.85))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(Color.white.opacity(0.14)))
+                    .foregroundColor(.white.opacity(0.9))
+                    .frame(width: 32, height: 32)
+                    .background(closeButtonBackground)
             }
+            .buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder
+    private var closeButtonBackground: some View {
+        if isGlass {
+            BilingualGlassSurface(isCapsule: true)
+        } else {
+            Circle().fill(Color.white.opacity(0.14))
         }
     }
 
@@ -151,17 +182,34 @@ struct BilingualControlSheetView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
-            .foregroundColor(selected ? .black : .white.opacity(0.92))
+            .foregroundColor(selected ? (isGlass ? .white : .black) : .white.opacity(0.92))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 13)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(selected ? accentGreen : cardBackground)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(selected ? accentGreen : Color.white.opacity(0.10), lineWidth: 1)
-            )
+            .background(cardSurface(cornerRadius: 14, isSelected: selected))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var expandSourcesButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                expandedCompactOverrides = true
+            }
+        } label: {
+            HStack {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("bilingual_sheet_more_sources".localized)
+                    .font(.system(size: 13.5, weight: .semibold))
+                Spacer()
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.65))
+            }
+            .foregroundColor(.white.opacity(0.9))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(cardSurface(cornerRadius: 14, isSelected: false))
         }
         .buttonStyle(.plain)
     }
@@ -174,7 +222,7 @@ struct BilingualControlSheetView: View {
                 sectionTitle("bilingual_sheet_translation_source".localized)
                 Spacer()
                 Text(activeTranslationLabel)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(accentGreen)
                     .lineLimit(1)
             }
@@ -227,7 +275,7 @@ struct BilingualControlSheetView: View {
                 Spacer()
                 Text(activeLyricsSourceLabel)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.7))
+                    .foregroundColor(.white.opacity(0.75))
                     .lineLimit(1)
             }
 
@@ -269,7 +317,7 @@ struct BilingualControlSheetView: View {
             HStack {
                 Text("bilingual_target_language".localized)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(.white.opacity(0.9))
+                    .foregroundColor(.white.opacity(0.92))
                 Spacer()
                 Menu {
                     ForEach(BilingualTargetLanguage.allCases, id: \.self) { lang in
@@ -294,32 +342,65 @@ struct BilingualControlSheetView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                    .background(
+                        Group {
+                            if isGlass {
+                                BilingualGlassSurface(isCapsule: true)
+                            } else {
+                                Capsule().fill(Color.white.opacity(0.08))
+                            }
+                        }
+                    )
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardBackground))
+            .background(cardSurface(cornerRadius: 14, isSelected: false))
 
             Toggle(isOn: $persistAsDefault) {
                 Text("bilingual_sheet_persist_default".localized)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(.white.opacity(0.9))
+                    .foregroundColor(.white.opacity(0.92))
             }
             .tint(accentGreen)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardBackground))
+            .background(cardSurface(cornerRadius: 14, isSelected: false))
         }
     }
 
-    // MARK: - Helpers
+    // MARK: - Surface & Chip Helpers
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 13, weight: .semibold))
-            .foregroundColor(.white.opacity(0.68))
+            .foregroundColor(.white.opacity(0.72))
             .textCase(nil)
+    }
+
+    @ViewBuilder
+    private func cardSurface(cornerRadius: CGFloat, isSelected: Bool) -> some View {
+        if isGlass {
+            BilingualGlassSurface(
+                cornerRadius: cornerRadius,
+                isCapsule: false,
+                tint: isSelected ? accentGreenUI : nil
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? accentGreen.opacity(0.75) : Color.white.opacity(0.14),
+                        lineWidth: isSelected ? 1.2 : 0.75
+                    )
+            )
+        } else {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(isSelected ? accentGreen : nonGlassCardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(isSelected ? accentGreen : Color.white.opacity(0.10), lineWidth: 1)
+                )
+        }
     }
 
     private func sourceChip(
@@ -338,18 +419,11 @@ struct BilingualControlSheetView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
             }
-            .foregroundColor(isSelected ? .black : .white.opacity(0.9))
+            .foregroundColor(isSelected ? (isGlass ? .white : .black) : .white.opacity(0.92))
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 10)
             .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isSelected ? accentGreen : cardBackground)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(isSelected ? accentGreen : Color.white.opacity(0.08), lineWidth: 1)
-            )
+            .background(cardSurface(cornerRadius: 12, isSelected: isSelected))
         }
         .buttonStyle(.plain)
     }

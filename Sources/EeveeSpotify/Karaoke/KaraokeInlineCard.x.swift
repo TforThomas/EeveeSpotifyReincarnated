@@ -32,6 +32,7 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
     }
     private var savedColors: [SavedColor] = []
     private var tap: UITapGestureRecognizer?
+    private var expandOverlayButton: UIButton?
     private var refreshTimer: Timer?
     private weak var container: UIView?
 
@@ -74,6 +75,7 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
             lastLoggedFrame = target
             writeDebugLog("[Karaoke][Mini] card=\(card.bounds.size) content=\(content) mini=\(target)")
         }
+        syncExpandButtonOverlay(active: !isHidden, in: card)
     }
 
     override func didMoveToWindow() {
@@ -104,6 +106,8 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
     /// Spotify dropped the view this one stands in for: give the card back.
     private func retire() {
         updateBackdrop(false)
+        expandOverlayButton?.removeFromSuperview()
+        expandOverlayButton = nil
         if let tap { tap.view?.removeGestureRecognizer(tap) }
         tap = nil
         removeFromSuperview()
@@ -127,6 +131,12 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
             hostingView?.removeFromSuperview()
             hostingView = nil
         }
+        if let card = cardView {
+            syncExpandButtonOverlay(active: active, in: card)
+        } else {
+            expandOverlayButton?.removeFromSuperview()
+            expandOverlayButton = nil
+        }
         updateBackdrop(active)
         guard let container else { return }
         let alpha: CGFloat = active ? 0 : 1
@@ -136,6 +146,69 @@ final class KaraokeMiniLyricsHost: UIView, UIGestureRecognizerDelegate {
             container.alpha = alpha
         }
         if active, superview?.subviews.last !== self { superview?.bringSubviewToFront(self) }
+        if active, let overlay = expandOverlayButton, overlay.superview === superview {
+            superview?.bringSubviewToFront(overlay)
+        }
+    }
+
+    /// Places a transparent button directly over the lyrics card's top-right fullscreen expand button so
+    /// tapping the expand icon opens Eevee's custom lyrics view instead of Spotify's native screen,
+    /// while leaving the Share button to its left untouched.
+    private func syncExpandButtonOverlay(active: Bool, in card: UIView) {
+        guard active else {
+            expandOverlayButton?.isHidden = true
+            return
+        }
+        guard let expandControl = findHeaderExpandControl(in: card) else {
+            expandOverlayButton?.isHidden = true
+            return
+        }
+        let targetFrame = expandControl.convert(expandControl.bounds, to: card)
+        guard targetFrame.width > 10, targetFrame.height > 10 else { return }
+
+        let overlay: UIButton
+        if let existing = expandOverlayButton {
+            overlay = existing
+        } else {
+            let btn = UIButton(type: .custom)
+            btn.backgroundColor = .clear
+            btn.addTarget(self, action: #selector(openFullView), for: .touchUpInside)
+            expandOverlayButton = btn
+            overlay = btn
+        }
+        if overlay.superview !== card {
+            card.addSubview(overlay)
+        }
+        if overlay.frame != targetFrame {
+            overlay.frame = targetFrame
+        }
+        overlay.isHidden = false
+        card.bringSubviewToFront(overlay)
+    }
+
+    private func findHeaderExpandControl(in card: UIView) -> UIControl? {
+        var controls: [(control: UIControl, frame: CGRect)] = []
+        var queue: [UIView] = [card]
+        var idx = 0
+        while idx < queue.count {
+            let view = queue[idx]
+            idx += 1
+            if view === self || view === expandOverlayButton || view.isHidden || view.alpha < 0.05 {
+                continue
+            }
+            if let control = view as? UIControl {
+                let rect = control.convert(control.bounds, to: card)
+                if rect.minY < 64, rect.width <= 60, rect.height <= 60, rect.width >= 16, rect.height >= 16 {
+                    controls.append((control, rect))
+                }
+            }
+            queue.append(contentsOf: view.subviews)
+        }
+        guard let rightmost = controls.max(by: { $0.frame.maxX < $1.frame.maxX }),
+              rightmost.frame.maxX >= card.bounds.width - 56 else {
+            return nil
+        }
+        return rightmost.control
     }
 
     private func showContent() {

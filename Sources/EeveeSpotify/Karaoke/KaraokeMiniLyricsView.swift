@@ -18,7 +18,7 @@ struct KaraokeMiniLyricsView: View {
                 TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
                     content(width: geo.size.width)
                 }
-                BilingualStatusPillView(compact: true)
+                BilingualStatusPillView(compact: true, interactive: false)
                     .padding(.top, 6)
                     .padding(.trailing, 10)
             }
@@ -39,9 +39,12 @@ struct KaraokeMiniLyricsView: View {
                 ? UserDefaults.lyricsTimingOffsets.effectiveMs(forTrackId: trackId) : 0
             let currentMs = KaraokePlaybackTracker.shared.currentPositionMs() - offset
             let unsynced = lyrics.isUnsyncedDisplay
-            let active = unsynced ? nil : lyrics.lines.lastIndex { !$0.isBackground && currentMs >= $0.startMs }
-            let first = active ?? (lyrics.lines.firstIndex { !$0.isBackground } ?? 0)
-            let shown = (first..<layouts.count).filter { !lyrics.lines[$0].isBackground }.prefix(8)
+            let candidateIndices: [Int] = (displayMode == .translationOnly && lyrics.hasTranslations)
+                ? lyrics.translatedLineIndices
+                : lyrics.lines.indices.filter { !lyrics.lines[$0].isBackground }
+            let active = unsynced ? nil : candidateIndices.last { currentMs >= lyrics.lines[$0].startMs }
+            let firstPos = active.flatMap { candidateIndices.firstIndex(of: $0) } ?? 0
+            let shown = candidateIndices.dropFirst(firstPos).prefix(8)
             let padding: CGFloat = 16
             let scale: CGFloat = 0.74
             let lineWidth = max(0, width - padding * 2) / scale
@@ -71,7 +74,7 @@ struct KaraokeMiniLyricsView: View {
             .padding(.top, 8)
             .frame(width: width, alignment: .topLeading)
             .frame(maxHeight: .infinity, alignment: .top)
-            .animation(.spring(response: 0.5, dampingFraction: 0.9), value: first)
+            .animation(.spring(response: 0.5, dampingFraction: 0.9), value: firstPos)
             .clipped()
             .environment(\.layoutDirection, lyrics.isRTL ? .rightToLeft : .leftToRight)
         } else {

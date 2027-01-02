@@ -44,6 +44,12 @@ extension EeveeLyricsSettingsView {
                 }
             }
 
+            Picker("bilingual_playback_sheet_style".localized, selection: $bilingualOptions.playbackSheetStyle) {
+                ForEach(BilingualPlaybackSheetStyle.allCases, id: \.self) { style in
+                    Text(style.displayName).tag(style)
+                }
+            }
+
             if bilingualOptions.effectiveDisplayMode != .originalOnly {
                 Picker("bilingual_target_language".localized, selection: $bilingualOptions.targetLanguage) {
                     ForEach(BilingualTargetLanguage.allCases, id: \.self) { lang in

@@ -51,6 +51,7 @@ func publishOfficialKaraokeLyrics(trackId: String?, lyrics: Lyrics) {
     let merged = CascadeLyrics.official(trackId: trackId, lyrics: lyrics, fetchedAt: Date())
     guard let karaoke = merged.karaokeForChannelB() else { return }
     KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: karaoke)
+    BilingualLyricsCoordinator.shared.clearLyricsFetchingStatus(forTrackId: trackId)
     BilingualLyricsCoordinator.shared.enrichKaraokeLyricsIfNeeded(trackId: trackId, lyrics: karaoke)
     writeDebugLog("[Lyrics] official line-synced fill published to lyrics store for \(trackId)")
 }

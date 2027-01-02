@@ -65,7 +65,15 @@ struct LyricsDto {
                 && bilingual.nativeDisplayMode == .dualLine
                 && effectiveTranslation != nil
 
-            lyricsData.lines = indexed.enumerated().map { sortedIndex, entry in
+            let hasSubstantiveTranslations = effectiveTranslation?.lines.contains {
+                let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !t.isEmpty && t != "♪"
+            } ?? false
+            let omitUntranslatedOriginal = formatNativeDual
+                && effectiveMode == .translationOnly
+                && hasSubstantiveTranslations
+
+            lyricsData.lines = indexed.enumerated().compactMap { sortedIndex, entry in
                 let baseText = shouldRomanize
                     ? LyricsRomanization.romanizeLine(entry.element.content, japanese: japanese)
                     : entry.element.content
@@ -75,18 +83,23 @@ struct LyricsDto {
                    sortedIndex < trLines.count {
                     let trText = trLines[sortedIndex].trimmingCharacters(in: .whitespacesAndNewlines)
                     let origTrimmed = baseText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trText.isEmpty && !origTrimmed.isEmpty && origTrimmed != "♪" {
-                        switch effectiveMode {
-                        case .bilingual:
-                            if trText != origTrimmed {
-                                finalContent = "\(baseText)\n\(trText)"
-                            }
-                        case .translationOnly:
-                            finalContent = trText
-                        case .originalOnly:
-                            break
+                    let hasValidTr = !trText.isEmpty && trText != "♪"
+                    switch effectiveMode {
+                    case .bilingual:
+                        if hasValidTr && !origTrimmed.isEmpty && origTrimmed != "♪" && trText != origTrimmed {
+                            finalContent = "\(baseText)\n\(trText)"
                         }
+                    case .translationOnly:
+                        if hasValidTr {
+                            finalContent = trText
+                        } else if omitUntranslatedOriginal {
+                            return nil
+                        }
+                    case .originalOnly:
+                        break
                     }
+                } else if omitUntranslatedOriginal {
+                    return nil
                 }
                 return LyricsLine.with {
                     $0.content = finalContent

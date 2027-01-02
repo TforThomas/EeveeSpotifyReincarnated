@@ -124,12 +124,26 @@ enum BilingualNativeDisplayMode: String, Codable, CaseIterable, Hashable {
     }
 }
 
+/// Controls how detailed the translation control sheet on the lyrics playback page appears.
+enum BilingualPlaybackSheetStyle: String, Codable, CaseIterable, Hashable {
+    /// Minimal sheet showing only the 3 display mode switches (Lyrics Only / Bilingual / Translation Only).
+    case compact
+    /// Full sheet including display modes, manual translation source picker, manual lyrics source picker, and target language.
+    case full
+
+    var displayName: String {
+        "bilingual_sheet_style_\(rawValue)".localized
+    }
+}
+
 /// User-configurable preferences for the bilingual real-time lyrics engine.
 struct BilingualLyricsOptions: Codable, Hashable {
     var enabled: Bool = true
     var displayMode: BilingualDisplayMode = .bilingual
     var targetLanguage: BilingualTargetLanguage = .auto
     var preferredTranslationSource: BilingualTranslationSourcePreference = .auto
+    /// Controls complexity of the playback-page translation sheet (compact vs full).
+    var playbackSheetStyle: BilingualPlaybackSheetStyle = .full
     /// When the active lyrics source has no target-language translation, query translation-capable
     /// providers (NetEase, AMLL TTML DB, lrc.red, LiriQo) and align to the active timeline.
     var crossSourceLookup: Bool = true
@@ -158,6 +172,7 @@ struct BilingualLyricsOptions: Codable, Hashable {
         displayMode: BilingualDisplayMode = .bilingual,
         targetLanguage: BilingualTargetLanguage = .auto,
         preferredTranslationSource: BilingualTranslationSourcePreference = .auto,
+        playbackSheetStyle: BilingualPlaybackSheetStyle = .full,
         crossSourceLookup: Bool = true,
         systemTranslationFallback: Bool = true,
         showInCustomView: Bool = true,
@@ -168,6 +183,7 @@ struct BilingualLyricsOptions: Codable, Hashable {
         self.displayMode = displayMode
         self.targetLanguage = targetLanguage
         self.preferredTranslationSource = preferredTranslationSource
+        self.playbackSheetStyle = playbackSheetStyle
         self.crossSourceLookup = crossSourceLookup
         self.systemTranslationFallback = systemTranslationFallback
         self.showInCustomView = showInCustomView
@@ -180,6 +196,7 @@ struct BilingualLyricsOptions: Codable, Hashable {
         case displayMode
         case targetLanguage
         case preferredTranslationSource
+        case playbackSheetStyle
         case crossSourceLookup
         case systemTranslationFallback
         case showInCustomView
@@ -206,6 +223,11 @@ struct BilingualLyricsOptions: Codable, Hashable {
         } else {
             preferredTranslationSource = .auto
         }
+        if let rawStyle = try container.decodeIfPresent(String.self, forKey: .playbackSheetStyle) {
+            playbackSheetStyle = BilingualPlaybackSheetStyle(rawValue: rawStyle) ?? .full
+        } else {
+            playbackSheetStyle = .full
+        }
         crossSourceLookup = try container.decodeIfPresent(Bool.self, forKey: .crossSourceLookup) ?? true
         systemTranslationFallback = try container.decodeIfPresent(Bool.self, forKey: .systemTranslationFallback) ?? true
         showInCustomView = try container.decodeIfPresent(Bool.self, forKey: .showInCustomView) ?? true
@@ -223,6 +245,7 @@ struct BilingualLyricsOptions: Codable, Hashable {
         try container.encode(displayMode.rawValue, forKey: .displayMode)
         try container.encode(targetLanguage.rawValue, forKey: .targetLanguage)
         try container.encode(preferredTranslationSource.rawValue, forKey: .preferredTranslationSource)
+        try container.encode(playbackSheetStyle.rawValue, forKey: .playbackSheetStyle)
         try container.encode(crossSourceLookup, forKey: .crossSourceLookup)
         try container.encode(systemTranslationFallback, forKey: .systemTranslationFallback)
         try container.encode(showInCustomView, forKey: .showInCustomView)

@@ -1247,3 +1247,7 @@ bilingual_sheet_display_mode = "Display Mode";
 bilingual_sheet_translation_source = "Translation Source";
 bilingual_sheet_lyrics_source = "Lyrics Source";
 bilingual_sheet_persist_default = "Also set as default source";
+bilingual_playback_sheet_style = "Playback Controls Complexity";
+bilingual_sheet_style_compact = "Compact (Display Mode Only)";
+bilingual_sheet_style_full = "Full (Includes Source Pickers)";
+bilingual_sheet_more_sources = "Lyrics & Translation Sources";

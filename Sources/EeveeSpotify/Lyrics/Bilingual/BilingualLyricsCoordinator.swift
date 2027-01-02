@@ -50,9 +50,12 @@ enum BilingualActivityStatus: Equatable {
 /// Eevee Karaoke view, and Spotify's native full-screen lyrics live overlay.
 final class BilingualUIState: ObservableObject {
     @Published var status: BilingualActivityStatus = .idle
+    /// Incremented whenever a new loading cycle begins so a dismissed status pill reappears only for new work.
+    @Published var statusEpoch: UInt64 = 0
     @Published var displayMode: BilingualDisplayMode = UserDefaults.bilingualLyricsOptions.effectiveDisplayMode
     @Published var preferredTranslationSource: BilingualTranslationSourcePreference = UserDefaults.bilingualLyricsOptions.preferredTranslationSource
     @Published var targetLanguage: BilingualTargetLanguage = UserDefaults.bilingualLyricsOptions.targetLanguage
+    @Published var playbackSheetStyle: BilingualPlaybackSheetStyle = UserDefaults.bilingualLyricsOptions.playbackSheetStyle
     @Published var activeManualLyricsSource: [String: LyricsSource] = [:]
     @Published var activeManualTranslationSource: [String: BilingualTranslationSourcePreference] = [:]
     /// Tracks for which Spotify's native full-screen lyrics view should render the live overlay
@@ -145,6 +148,7 @@ final class BilingualLyricsCoordinator {
     /// Language pairs the user declined to download or that Apple Translation reported unsupported this session.
     private var skippedApplePairs = Set<String>()
     private var statusClearWorkItem: DispatchWorkItem?
+    private var statusTrackId: String?
 
     private let circuitBreaker = BilingualProviderCircuitBreaker(failureThreshold: 3, cooldown: 60)
     private let workQueue = DispatchQueue(label: "com.eevee.bilingual.coordinator", qos: .userInitiated, attributes: .concurrent)
@@ -158,38 +162,99 @@ final class BilingualLyricsCoordinator {
 
     // MARK: - Live UI State & Status Reporting
 
-    func reportStatus(_ status: BilingualActivityStatus, forTrackId trackId: String? = nil) {
-        if let trackId,
-           let playing = KaraokePlaybackTracker.shared.currentTrackId(),
-           !playing.isEmpty,
-           trackId != playing {
-            // Ignore background prefetch status updates for non-playing tracks.
-            return
+    /// Reports live loading status ONLY for the currently playing track.
+    /// Never surfaces background prefetch activity for other queued tracks, and automatically clears
+    /// once loaded (or via safety watchdog if a provider stalls).
+    func reportStatus(
+        _ status: BilingualActivityStatus,
+        forTrackId trackId: String? = nil,
+        allowWhenAlreadyLoaded: Bool = false
+    ) {
+        let playing = KaraokePlaybackTracker.shared.currentTrackId()
+
+        if status != .idle {
+            // Strictly ignore preloads / non-playing tracks.
+            guard let playing, !playing.isEmpty else { return }
+            if let trackId, trackId != playing { return }
+
+            // Once lyrics are already loaded for the playing track, don't pop up a "fetching lyrics" pill
+            // for background cascade refinements unless the user manually triggered a source switch.
+            if case .fetchingLyrics = status,
+               !allowWhenAlreadyLoaded,
+               KaraokeLyricsStore.shared.lyrics(forTrackId: playing)?.lines.isEmpty == false {
+                return
+            }
         }
+
+        // Loading finished -> hide immediately instead of leaving a lingering "ready" banner.
+        let effectiveStatus: BilingualActivityStatus
+        if case .ready = status {
+            effectiveStatus = .idle
+        } else {
+            effectiveStatus = status
+        }
+
         DispatchQueue.main.async {
+            if effectiveStatus == .idle, let trackId, let currentTrack = self.statusTrackId, currentTrack != trackId {
+                return
+            }
+
             self.statusClearWorkItem?.cancel()
             self.statusClearWorkItem = nil
-            self.uiState.status = status
 
-            switch status {
-            case .ready:
+            let wasIdle = self.uiState.status == .idle
+            self.uiState.status = effectiveStatus
+            self.statusTrackId = (effectiveStatus == .idle) ? nil : (trackId ?? playing)
+            if wasIdle && effectiveStatus != .idle {
+                self.uiState.statusEpoch &+= 1
+            }
+
+            switch effectiveStatus {
+            case .fetchingLyrics, .fetchingTranslation:
                 let item = DispatchWorkItem { [weak self] in
-                    if case .ready = self?.uiState.status {
-                        self?.uiState.status = .idle
+                    guard let self else { return }
+                    if self.uiState.status == effectiveStatus {
+                        self.uiState.status = .idle
+                        self.statusTrackId = nil
                     }
                 }
                 self.statusClearWorkItem = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: item)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 12.0, execute: item)
+            case .appleTranslating:
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if self.uiState.status == .appleTranslating {
+                        self.uiState.status = .idle
+                        self.statusTrackId = nil
+                    }
+                }
+                self.statusClearWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 22.0, execute: item)
             case .unavailable:
                 let item = DispatchWorkItem { [weak self] in
-                    if case .unavailable = self?.uiState.status {
-                        self?.uiState.status = .idle
+                    guard let self else { return }
+                    if case .unavailable = self.uiState.status {
+                        self.uiState.status = .idle
+                        self.statusTrackId = nil
                     }
                 }
                 self.statusClearWorkItem = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: item)
-            default:
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: item)
+            case .idle, .ready:
                 break
+            }
+        }
+    }
+
+    /// Clears any in-progress lyrics-fetching indicator for `trackId` once lyrics are available or settled.
+    func clearLyricsFetchingStatus(forTrackId trackId: String) {
+        DispatchQueue.main.async {
+            if case .fetchingLyrics = self.uiState.status,
+               self.statusTrackId == nil || self.statusTrackId == trackId {
+                self.statusClearWorkItem?.cancel()
+                self.statusClearWorkItem = nil
+                self.uiState.status = .idle
+                self.statusTrackId = nil
             }
         }
     }
@@ -211,6 +276,7 @@ final class BilingualLyricsCoordinator {
             self.uiState.displayMode = options.effectiveDisplayMode
             self.uiState.preferredTranslationSource = options.preferredTranslationSource
             self.uiState.targetLanguage = options.targetLanguage
+            self.uiState.playbackSheetStyle = options.playbackSheetStyle
             self.uiState.revision &+= 1
         }
     }
@@ -298,7 +364,11 @@ final class BilingualLyricsCoordinator {
             self.uiState.revision &+= 1
         }
 
-        reportStatus(.fetchingLyrics(sourceName: targetSource.description), forTrackId: trackId)
+        reportStatus(
+            .fetchingLyrics(sourceName: targetSource.description),
+            forTrackId: trackId,
+            allowWhenAlreadyLoaded: true
+        )
 
         workQueue.async { [weak self] in
             guard let self else { return }
@@ -645,14 +715,13 @@ final class BilingualLyricsCoordinator {
                 providerName: credit,
                 lines: existingLines
             )
+            clearLyricsFetchingStatus(forTrackId: trackId)
             return
         }
 
         // 2. Skip when original lyrics are already in the user's target language.
         guard BilingualLanguageHelper.needsTranslation(lines: originalTexts, targetCode: targetLang) else {
-            if forceRefresh {
-                reportStatus(.ready(summary: lyrics.providerName ?? ""), forTrackId: trackId)
-            }
+            clearLyricsFetchingStatus(forTrackId: trackId)
             return
         }
 
@@ -673,6 +742,7 @@ final class BilingualLyricsCoordinator {
                 providerName: cached.providerName,
                 forceApply: false
             )
+            clearLyricsFetchingStatus(forTrackId: trackId)
             return
         }
 
