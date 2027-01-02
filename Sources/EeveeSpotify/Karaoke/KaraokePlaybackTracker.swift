@@ -7,6 +7,7 @@ final class KaraokePlaybackTracker {
     static let shared = KaraokePlaybackTracker()
 
     private let queue = DispatchQueue(label: "com.eevee.karaoke.playback")
+    private let queueKey = DispatchSpecificKey<Bool>()
 
     private var lastPosition: Double = 0
     private var lastPositionStamp: TimeInterval = 0
@@ -25,7 +26,9 @@ final class KaraokePlaybackTracker {
 
     private var didDumpStateShape = false
 
-    private init() {}
+    private init() {
+        queue.setSpecific(key: queueKey, value: true)
+    }
 
     /// Call from the player-state-change observer with the raw state object.
     func processStateChange(state: AnyObject) {
@@ -132,7 +135,10 @@ final class KaraokePlaybackTracker {
             }
             // Button visibility follows the track, so tell it when the track changes.
             if self.lastTrackId != previousTrackId || self.observedTrackId != previousObservedTrackId {
-                BilingualLyricsCoordinator.shared.noteTrackChanged(self.observedTrackId ?? self.lastTrackId)
+                let notifiedTrackId = self.observedTrackId ?? self.lastTrackId
+                DispatchQueue.global(qos: .userInitiated).async {
+                    BilingualLyricsCoordinator.shared.noteTrackChanged(notifiedTrackId)
+                }
                 KaraokeLyricsStore.shared.notify()
             }
             // Offline, the new song's saved lyrics fill the custom lyrics button and the
@@ -201,16 +207,25 @@ final class KaraokePlaybackTracker {
 
     /// The track the player itself reports as playing, or nil when the observer hasn't reported one.
     func playerReportedTrackId() -> String? {
-        queue.sync { observedTrackId }
+        if DispatchQueue.getSpecific(key: queueKey) == true {
+            return observedTrackId
+        }
+        return queue.sync { observedTrackId }
     }
 
     /// The player's own track, or the one a lyrics request last named when the player reports none.
     func currentTrackId() -> String? {
-        queue.sync { observedTrackId ?? lastTrackId }
+        if DispatchQueue.getSpecific(key: queueKey) == true {
+            return observedTrackId ?? lastTrackId
+        }
+        return queue.sync { observedTrackId ?? lastTrackId }
     }
 
     func isPlaying() -> Bool {
-        queue.sync { lastIsPlaying }
+        if DispatchQueue.getSpecific(key: queueKey) == true {
+            return lastIsPlaying
+        }
+        return queue.sync { lastIsPlaying }
     }
 
     private func uptimeSec() -> TimeInterval {

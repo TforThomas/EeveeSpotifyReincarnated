@@ -572,31 +572,31 @@ private struct BilingualNativeLiveLinesList: View {
 func activateBilingualPlaybackUI() {
     guard #available(iOS 15.0, *) else { return }
 
-    if findTweakClass(KaraokeFullscreenElementRedirectHook.targetName) != nil {
+    if let cls = findTweakClass(KaraokeFullscreenElementRedirectHook.targetName), cls is UIViewController.Type {
         KaraokeFullscreenRedirectHookGroup().activate()
         eeveeLog("[EeveeSpotify][Karaoke] Fullscreen lyrics button redirect hook active")
     }
 
-    if findTweakClass(KaraokeSingalongElementRedirectHook.targetName) != nil {
+    if let cls = findTweakClass(KaraokeSingalongElementRedirectHook.targetName), cls is UIViewController.Type {
         KaraokeSingalongRedirectHookGroup().activate()
         eeveeLog("[EeveeSpotify][Karaoke] Singalong fullscreen redirect hook active")
     }
 
-    if findTweakClass(BilingualTranslationLanguagePickerHook.targetName) != nil {
+    if let cls = findTweakClass(BilingualTranslationLanguagePickerHook.targetName), cls is UIViewController.Type {
         BilingualLanguagePickerHookGroup().activate()
         eeveeLog("[EeveeSpotify][Bilingual] Native translation language picker hook active")
     } else {
         eeveeLog("[EeveeSpotify][Bilingual] Native translation language picker skipped (class missing)")
     }
 
-    if findTweakClass(BilingualNativeFullscreenLyricsViewHook.targetName) != nil {
+    if let cls = findTweakClass(BilingualNativeFullscreenLyricsViewHook.targetName), cls is UIView.Type {
         BilingualNativeFullscreenHookGroup().activate()
         eeveeLog("[EeveeSpotify][Bilingual] Native fullscreen LyricsView hook active")
     } else {
         eeveeLog("[EeveeSpotify][Bilingual] Native fullscreen LyricsView skipped (class missing)")
     }
 
-    if findTweakClass(BilingualSingalongFullscreenLyricsViewHook.targetName) != nil {
+    if let cls = findTweakClass(BilingualSingalongFullscreenLyricsViewHook.targetName), cls is UIView.Type {
         BilingualSingalongFullscreenHookGroup().activate()
         eeveeLog("[EeveeSpotify][Bilingual] Singalong fullscreen LyricsView hook active")
     }

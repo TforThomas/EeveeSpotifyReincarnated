@@ -170,28 +170,32 @@ final class BilingualLyricsCoordinator {
         forTrackId trackId: String? = nil,
         allowWhenAlreadyLoaded: Bool = false
     ) {
-        let playing = KaraokePlaybackTracker.shared.currentTrackId()
-
-        if status != .idle {
-            // Strictly ignore preloads / non-playing tracks.
-            guard let playing, !playing.isEmpty else { return }
-            if let trackId, trackId != playing { return }
-
-            // Once lyrics are already loaded for the playing track, don't pop up a "fetching lyrics" pill
-            // for background cascade refinements unless the user manually triggered a source switch.
-            if case .fetchingLyrics = status,
-               !allowWhenAlreadyLoaded,
-               KaraokeLyricsStore.shared.lyrics(forTrackId: playing)?.lines.isEmpty == false {
-                return
-            }
-        }
-
         // Loading finished -> hide immediately instead of leaving a lingering "ready" banner.
         let effectiveStatus: BilingualActivityStatus
         if case .ready = status {
             effectiveStatus = .idle
         } else {
             effectiveStatus = status
+        }
+
+        let playingTrackId: String?
+        if effectiveStatus != .idle {
+            // Strictly ignore preloads / non-playing tracks.
+            guard let playing = KaraokePlaybackTracker.shared.currentTrackId(), !playing.isEmpty else {
+                return
+            }
+            if let trackId, trackId != playing { return }
+
+            // Once lyrics are already loaded for the playing track, don't pop up a "fetching lyrics" pill
+            // for background cascade refinements unless the user manually triggered a source switch.
+            if case .fetchingLyrics = effectiveStatus,
+               !allowWhenAlreadyLoaded,
+               KaraokeLyricsStore.shared.lyrics(forTrackId: playing)?.lines.isEmpty == false {
+                return
+            }
+            playingTrackId = playing
+        } else {
+            playingTrackId = nil
         }
 
         DispatchQueue.main.async {
@@ -204,7 +208,7 @@ final class BilingualLyricsCoordinator {
 
             let wasIdle = self.uiState.status == .idle
             self.uiState.status = effectiveStatus
-            self.statusTrackId = (effectiveStatus == .idle) ? nil : (trackId ?? playing)
+            self.statusTrackId = (effectiveStatus == .idle) ? nil : (trackId ?? playingTrackId)
             if wasIdle && effectiveStatus != .idle {
                 self.uiState.statusEpoch &+= 1
             }
